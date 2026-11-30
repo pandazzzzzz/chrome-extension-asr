@@ -5,6 +5,10 @@ const path = require('node:path');
 const H = require('./helpers');
 const { installMockWebSocket } = require('./mock-websocket');
 
+const manifest = JSON.parse(
+  fs.readFileSync(path.join(__dirname, '..', '..', 'manifest.json'), 'utf8'),
+);
+
 const PORT = Number(process.env.E2E_PORT || 18923);
 const MOCK_FINAL = 'mock final transcript';
 const MOCK_8K_FINAL = 'mock 8k final transcript';
@@ -106,6 +110,32 @@ async function runSidepanelLayoutChecks(browser, extensionId) {
   } finally {
     await page.close();
   }
+}
+
+async function runCommandRegistrationChecks() {
+  const expected = {
+    _execute_action: ['Ctrl+Shift+Y', 'Command+Shift+Y'],
+    'open-side-panel': ['Ctrl+Shift+U', 'Command+Shift+U'],
+  };
+  for (const [command, [defaultShortcut, macShortcut]] of Object.entries(expected)) {
+    const declared = manifest.commands?.[command];
+    H.check(
+      `manifest registers ${command}`,
+      !!declared,
+      `manifest commands=${JSON.stringify(Object.keys(manifest.commands || {}))}`,
+    );
+    H.check(
+      `${command} declares default and macOS shortcuts`,
+      declared?.suggested_key?.default === defaultShortcut
+        && declared?.suggested_key?.mac === macShortcut,
+      JSON.stringify(declared?.suggested_key || {}),
+    );
+  }
+  H.check(
+    'open-options intentionally has no default shortcut',
+    !('suggested_key' in (manifest.commands?.['open-options'] || {})),
+    JSON.stringify(manifest.commands?.['open-options'] || {}),
+  );
 }
 
 function selectLabelWidthProbe(id) {
@@ -816,6 +846,8 @@ async function runRealNetworkSuite({ browser, extensionId, targetPage }) {
   }
 }
 
+module.exports = { runRealNetworkSuite };
+
 async function main() {
   const executablePath = await H.findChrome();
   if (!executablePath) {
@@ -867,6 +899,7 @@ async function main() {
         const conn = await targetPage.evaluate(() => document.getElementById('evtConn').textContent);
         H.check('panel flags an origin the bridge is not injected into', /不在扩展注入范围/.test(conn), conn);
       }
+      await runCommandRegistrationChecks();
       await H.sleep(400);
 
       await runMockStreamSuite({
@@ -959,13 +992,15 @@ async function withExtensionBrowser(executablePath, options, fn, afterClose) {
   }
 }
 
-main()
-  .then(() => {
-    const failures = H.failureCount();
-    console.log(`\n${failures === 0 ? 'ALL E2E CHECKS PASSED' : `${failures} E2E CHECK(S) FAILED`}`);
-    process.exit(failures === 0 ? 0 : 1);
-  })
-  .catch((error) => {
-    console.error('E2E runner failed:', error?.stack || error?.message || error);
-    process.exit(2);
-  });
+if (require.main === module) {
+  main()
+    .then(() => {
+      const failures = H.failureCount();
+      console.log(`\n${failures === 0 ? 'ALL E2E CHECKS PASSED' : `${failures} E2E CHECK(S) FAILED`}`);
+      process.exit(failures === 0 ? 0 : 1);
+    })
+    .catch((error) => {
+      console.error('E2E runner failed:', error?.stack || error?.message || error);
+      process.exit(2);
+    });
+}
