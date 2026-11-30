@@ -846,7 +846,113 @@ async function runRealNetworkSuite({ browser, extensionId, targetPage }) {
   }
 }
 
-module.exports = { runRealNetworkSuite };
+async function runLongRunSuite({ browser, extensionId, targetPage, minutes }) {
+  if (!Number.isFinite(minutes) || minutes <= 0) {
+    throw new Error('long-run duration must be a positive number of minutes');
+  }
+
+  const popup = await H.openPopup(browser, extensionId);
+  try {
+    await configurePopup(popup, {
+      apiKey: 'long-run-key',
+      model: 'paraformer-realtime-v2',
+    });
+    await createOffscreen(popup);
+    const offscreen = await injectMock(browser, {
+      partialText: 'long-run partial',
+      finalText: 'long-run final transcript',
+    });
+
+    await targetPage.bringToFront();
+    await popup.evaluate(() => document.getElementById('streamBtn').click());
+    await H.pollPage(
+      popup,
+      () => document.getElementById('streamBtn').textContent === 'Stop Stream'
+        || /^(Cannot start streaming|Stream error|Timed out)/.test(document.getElementById('status').textContent),
+      15000,
+      'long-run stream start',
+    );
+
+    const started = await popup.evaluate(() => ({
+      button: document.getElementById('streamBtn').textContent,
+      status: document.getElementById('status').textContent,
+    }));
+    H.check(
+      'long-run stream stays active for the configured duration',
+      started.button === 'Stop Stream' && started.status.startsWith('Streaming:'),
+      JSON.stringify(started),
+    );
+
+    const readMemory = async (page) => page.evaluate(() => ({
+      heap: performance.memory?.usedJSHeapSize ?? null,
+      nodes: document.querySelectorAll('*').length,
+    }));
+    const samples = [];
+    const startedAt = Date.now();
+    const sampleIntervalMs = minutes >= 1 ? 60000 : 5000;
+    while (Date.now() - startedAt < minutes * 60000) {
+      await H.sleep(sampleIntervalMs);
+      const [popupSample, offscreenSample, mock] = await Promise.all([
+        readMemory(popup),
+        readMemory(offscreen),
+        offscreen.evaluate(() => globalThis.__asrE2EMock),
+      ]);
+      samples.push({
+        elapsedMinutes: (Date.now() - startedAt) / 60000,
+        popup: popupSample,
+        offscreen: offscreenSample,
+        audioFrames: mock.audioFrames,
+      });
+      const current = samples.at(-1);
+      const previous = samples.at(-2);
+      H.check(
+        `long-run sample at ${current.elapsedMinutes.toFixed(1)} minutes`,
+        !previous || current.audioFrames > previous.audioFrames,
+        `frames=${current.audioFrames}; popupHeap=${current.popup.heap}; offscreenHeap=${current.offscreen.heap}`,
+      );
+    }
+
+    const first = samples[0];
+    const last = samples.at(-1);
+    H.check(
+      'long-run popup memory does not grow unbounded',
+      first.popup.heap === null || last.popup.heap <= first.popup.heap * 2,
+      `${first.popup.heap} -> ${last.popup.heap} bytes`,
+    );
+    H.check(
+      'long-run offscreen memory does not grow unbounded',
+      first.offscreen.heap === null || last.offscreen.heap <= first.offscreen.heap * 2,
+      `${first.offscreen.heap} -> ${last.offscreen.heap} bytes`,
+    );
+    H.check(
+      'long-run DOM does not grow unbounded',
+      last.popup.nodes <= first.popup.nodes * 2,
+      `${first.popup.nodes} -> ${last.popup.nodes} nodes`,
+    );
+    H.check(
+      'PCM frames continue for the full long run',
+      samples.length >= 2 && last.audioFrames > first.audioFrames,
+      `samples=${samples.length}; ${first.audioFrames} -> ${last.audioFrames} frames`,
+    );
+
+    await targetPage.bringToFront();
+    await popup.evaluate(() => document.getElementById('streamBtn').click());
+    await H.pollPage(
+      popup,
+      () => document.getElementById('status').textContent === 'Streaming stopped.',
+      15000,
+      'long-run stream stop',
+    );
+    await waitForOffscreenClosed(browser);
+    H.check('long-run offscreen document is reclaimed', offscreenClosed(browser));
+    H.check('long-run popup has no page or console errors', popup.__e2eErrors.length === 0,
+      popup.__e2eErrors.join(' | '));
+  } finally {
+    await popup.close().catch(() => {});
+  }
+}
+
+module.exports = { runLongRunSuite, runRealNetworkSuite };
 
 async function main() {
   const executablePath = await H.findChrome();
