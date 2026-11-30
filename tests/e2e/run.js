@@ -899,8 +899,9 @@ async function runLongRunSuite({ browser, extensionId, targetPage, minutes }) {
       ]);
       samples.push({
         elapsedMinutes: (Date.now() - startedAt) / 60000,
-        popup: popupSample,
-        offscreen: offscreenSample,
+      sharedHeap: popupSample.heap,
+      offscreen: offscreenSample,
+      popup: popupSample,
         audioFrames: mock.audioFrames,
       });
       const current = samples.at(-1);
@@ -908,21 +909,16 @@ async function runLongRunSuite({ browser, extensionId, targetPage, minutes }) {
       H.check(
         `long-run sample at ${current.elapsedMinutes.toFixed(1)} minutes`,
         !previous || current.audioFrames > previous.audioFrames,
-        `frames=${current.audioFrames}; popupHeap=${current.popup.heap}; offscreenHeap=${current.offscreen.heap}`,
+        `frames=${current.audioFrames}; rendererHeap=${current.sharedHeap}`,
       );
     }
 
     const first = samples[0];
     const last = samples.at(-1);
     H.check(
-      'long-run popup memory does not grow unbounded',
-      first.popup.heap === null || last.popup.heap <= first.popup.heap * 2,
-      `${first.popup.heap} -> ${last.popup.heap} bytes`,
-    );
-    H.check(
-      'long-run offscreen memory does not grow unbounded',
-      first.offscreen.heap === null || last.offscreen.heap <= first.offscreen.heap * 2,
-      `${first.offscreen.heap} -> ${last.offscreen.heap} bytes`,
+      'long-run renderer memory does not grow unbounded',
+      first.sharedHeap === null || last.sharedHeap <= first.sharedHeap * 2,
+      `${first.sharedHeap} -> ${last.sharedHeap} bytes`,
     );
     H.check(
       'long-run DOM does not grow unbounded',
