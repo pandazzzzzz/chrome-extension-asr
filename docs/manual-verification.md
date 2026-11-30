@@ -310,4 +310,5 @@ cd temp/perf && node run.js all      # A 首字延迟 / B 30s 内存 / C offscre
   等价于真实工具栏点击（`--allowlisted-extension-id` 只是对照手段，非必需）。
   `tests/e2e/run.js` 已覆盖开始、重开 popup 恢复、停止、Save audio 与 OPFS 清理；
   仅「标签页声音不被静音」这一**听感**断言仍需人工听一次
-- **长时间流式稳定性**（>10 分钟）—— 建议单独做一次长跑，观察内存与连接保持
+- **长时间流式稳定性**（>10 分钟）—— 用 `npm run test:e2e:long`（默认 10 分钟，
+  `E2E_LONG_RUN_MINUTES` 可调）验证内存、DOM、PCM 帧与 offscreen 回收

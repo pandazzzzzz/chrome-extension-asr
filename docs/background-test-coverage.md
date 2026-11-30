@@ -22,7 +22,7 @@ boundary that still requires an operator environment.
 | Real provider network chain | `npm run test:e2e:real` | Explicit, environment-gated |
 | Physical keyboard shortcut behavior | `docs/manual-verification.md` | Manual |
 | System microphone and tab-audio audibility | `docs/manual-verification.md` | Manual |
-| More-than-ten-minute live stream | `docs/manual-verification.md` | Manual |
+| More-than-ten-minute live stream | `npm run test:e2e:long` | Automated, on demand |
 
 `npm run test:e2e:real` intentionally exits non-zero when `ASR_TEST_API_KEY`
 or `ASR_TEST_SPEECH` is missing. A missing credential must not be reported as
