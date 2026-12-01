@@ -33,6 +33,7 @@
   let startingPromise = null; // Stop 需要等待启动协程完成清理
   let startCancelRequested = false; // 启动期间收到 Stop
   let ending = null;  // 收尾去重：graceful stop 期间 onEnd 可能重入
+  let endingSession = null; // provider.stop() 期间的最后结果仍属当前会话
 
   function broadcastUpdate(kind, extra) {
     chrome.runtime.sendMessage({
@@ -56,19 +57,19 @@
 
   // 把最终文本写历史 + 收字幕浮层。历史写入已迁到常驻上下文（本模块），
   // popup 关闭不再丢历史 —— 这正是迁移要修的问题。
-  async function finalizeSession(reason) {
-    if (!session || session.finalSaved) return;
-    session.finalSaved = true;
+  async function finalizeSession(reason, endedSession = session) {
+    if (!endedSession || endedSession.finalSaved) return;
+    endedSession.finalSaved = true;
     // 服务端最后一句可能没有 sentence_end 标记，收尾前并入
-    if (session.partialText) {
-      session.finalText = `${session.finalText} ${session.partialText}`.trim();
-      session.partialText = '';
+    if (endedSession.partialText) {
+      endedSession.finalText = `${endedSession.finalText} ${endedSession.partialText}`.trim();
+      endedSession.partialText = '';
     }
-    const finalText = session.finalText.trim();
+    const finalText = endedSession.finalText.trim();
     debugEvt(reason === 'remote' ? 'stream-pagehide-like-end' : 'stream-finalized', {
       len: finalText.length,
       reason,
-      droppedFrames: session.droppedFrames || 0,
+      droppedFrames: endedSession.droppedFrames || 0,
     });
     if (finalText) {
       broadcastUpdate('final-text', { text: finalText });
@@ -76,7 +77,7 @@
         const message = typeof detail === 'string'
           ? detail
           : (detail?.message || detail?.code || 'history write failed');
-        session.historyError = message;
+          endedSession.historyError = message;
         debugEvt('history-error', { message });
         broadcastUpdate('status', {
           text: 'Transcript finished, but saving it to history failed.',
@@ -87,7 +88,7 @@
         const result = await globalThis.withTimeout(
           chrome.runtime.sendMessage({
             type: MESSAGES.HISTORY_ADD,
-            payload: { text: finalText, provider: session.providerId, model: session.model },
+          payload: { text: finalText, provider: endedSession.providerId, model: endedSession.model },
             target: TARGETS.BACKGROUND,
           }),
           HISTORY_WRITE_TIMEOUT_MS,
@@ -99,20 +100,20 @@
       } catch (e) {
         reportHistoryError(e);
       }
-      if (session.subtitles) {
+      if (endedSession.subtitles) {
         // done=true 让浮层自动淡出；失败只打点（chrome:// 页等本就无浮层）
         chrome.runtime.sendMessage({
           type: MESSAGES.SUBTITLE_SHOW,
-          payload: { text: finalText, done: true, tabId: session.targetTabId },
+          payload: { text: finalText, done: true, tabId: endedSession.targetTabId },
           target: TARGETS.BACKGROUND,
         }).catch(() => {});
       }
     }
   }
 
-  async function drainSession() {
-    if (!session) return;
-    const s = session;
+  async function drainSession(endedSession = session) {
+    if (!endedSession) return;
+    const s = endedSession;
     stopPcmStats();
     try {
       s.capture?.stop();
@@ -135,10 +136,9 @@
     }
   }
 
-  async function teardownSession() {
-    if (!session) return;
-    const s = session;
-    session = null;
+  async function teardownSession(endedSession = session) {
+    if (!endedSession) return;
+    const s = endedSession;
     try {
       s.wsSession?.close();
     } catch {
@@ -182,7 +182,7 @@
   }
 
   function onStreamResult({ text, sentenceEnd }) {
-    const s = session;
+    const s = session || endingSession;
     if (!s) return;
     const reset = !s.textUpdateSent;
     if (sentenceEnd) {
@@ -254,15 +254,18 @@
     if (!session) return;
     if (ending) return ending;
     ending = (async () => {
-      const endedRemotely = reason === 'remote' || session.endedRemotely;
-      const streamGeneration = session.streamGeneration;
-      await drainSession();
-      await finalizeSession(reason);
+      const endedSession = session;
+      session = null;
+      endingSession = endedSession;
+      const endedRemotely = reason === 'remote' || endedSession.endedRemotely;
+      const streamGeneration = endedSession.streamGeneration;
+      await drainSession(endedSession);
+      await finalizeSession(reason, endedSession);
       const outcome = {
-        historyError: session?.historyError || null,
-        streamError: session?.streamError || null,
+        historyError: endedSession.historyError || null,
+        streamError: endedSession.streamError || null,
       };
-      await teardownSession();
+      await teardownSession(endedSession);
       // fire-and-forget：先发消息让 background 收到并返回，stopStreaming 才能发
       // STREAM_STOP response；否则 closeDocument 在消息到达前杀死文档。
       void chrome.runtime.sendMessage({
@@ -282,6 +285,7 @@
       return await ending;
     } finally {
       ending = null;
+      endingSession = null;
     }
   }
 
@@ -391,26 +395,27 @@
         model: s.model,
         endpoint: s.endpoint,
         onResult: (r) => {
-          if (!session || session.streamSeq !== myStreamSeq) return;
+          if (!ending && (!session || session.streamSeq !== myStreamSeq)) return;
           onStreamResult(r);
         },
         onError: (e) => {
-          if (!session || session.streamSeq !== myStreamSeq) {
+          const targetSession = endingSession || session;
+          if (!targetSession || targetSession.streamSeq !== myStreamSeq) {
             debugEvt('ws-error-stale', {});
             return;
           }
           debugEvt('ws-error', { message: e?.message || String(e) });
-          session.streamError = e?.message || String(e);
+          targetSession.streamError = e?.message || String(e);
           broadcastUpdate('error-status', { message: `Stream error: ${e.message}` });
         },
         onComplete: () => {
-          if (!session || session.streamSeq !== myStreamSeq) return;
+          if (!ending && (!session || session.streamSeq !== myStreamSeq)) return;
           debugEvt('ws-complete', {});
         },
         // 服务端/网络终止：offscreen 在常驻上下文里，必须自己收尾（不能等 popup）
         onEnd: (reason) => {
           debugEvt('ws-end-received', {});
-          if (!session || session.streamSeq !== myStreamSeq) {
+          if (!ending && (!session || session.streamSeq !== myStreamSeq)) {
             debugEvt('ws-end-stale', {});
             return;
           }

@@ -742,6 +742,51 @@ async function run() {
     );
   });
 
+  await t('provider failure before capture start does not mask the error', async () => {
+    const { sandbox, listeners } = makeSandbox();
+    let captureStarts = 0;
+    sandbox.PROVIDERS.push({
+      id: 'qwen',
+      supportsStreaming: true,
+      defaultStreamModel: 'model',
+      sampleRateFor: () => 16000,
+      isStreamModel: () => true,
+      createStreamSession: (opts) => ({
+        ready: new Promise((resolve, reject) => {
+          const readyFailed = new Error('The free quota has been exhausted.');
+          setTimeout(() => {
+            reject(readyFailed);
+            opts.onError?.(readyFailed);
+            opts.onEnd?.('error');
+          }, 0);
+        }),
+        stop: async () => {},
+        close() {},
+      }),
+    });
+    sandbox.createPcmCapture = () => ({
+      start: async () => {
+        captureStarts += 1;
+        throw new TypeError("Cannot read properties of null (reading 'connect')");
+      },
+      stop() {},
+    });
+
+    const result = await withTimeout(dispatch(listeners, 'asr:stream-start', {
+      providerId: 'qwen', apiKey: 'sk-x', model: 'model', audioInput: '',
+    }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    assert.strictEqual(result?.ok, false);
+    assert.strictEqual(
+      result?.error?.message,
+      'The free quota has been exhausted.',
+      'the provider error must not be replaced by a teardown error',
+    );
+    assert.strictEqual(captureStarts, 0,
+      'capture must not start after the provider session fails');
+  });
+
   await t('microphone track ending tears down the stream with a visible error', async () => {
     const { sandbox, sent, listeners } = makeCoexistenceSandbox();
     let onEnded;
