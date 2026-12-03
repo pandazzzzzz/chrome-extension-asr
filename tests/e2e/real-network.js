@@ -44,6 +44,7 @@ async function main() {
     console.error(`Real-network E2E failed: ${error.message}`);
   } finally {
     await browser?.close().catch(() => {});
+    if (userDataDir) await H.removeTempDir(userDataDir);
     await server.stop();
   }
 }

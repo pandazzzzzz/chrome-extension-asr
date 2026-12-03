@@ -759,7 +759,16 @@ async function runRealNetworkSuite({ browser, extensionId, targetPage }) {
       started.button === 'Stop Stream' && started.status.startsWith('Streaming:'),
       JSON.stringify(started),
     );
-    if (!realStarted) return;
+    if (!realStarted) {
+      await waitForOffscreenClosed(browser);
+      H.check('failed real stream reclaims the offscreen document', offscreenClosed(browser));
+      H.check(
+        'failed real stream popup has no page or console errors',
+        popup.__e2eErrors.length === 0,
+        popup.__e2eErrors.join(' | '),
+      );
+      return;
+    }
 
     if (process.env.ASR_TEST_SPEECH) {
       await H.waitFor(
