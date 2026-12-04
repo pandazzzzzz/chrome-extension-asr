@@ -55,10 +55,10 @@ function main() {
   if (!beforeExists) {
     console.log(`Before SHA ${from} is unavailable (force-push); linting only ${to}.`);
   }
-  const range = beforeExists ? `${from}..${to}` : `${to}^..${to}`;
-  const commits = git(['rev-list', '--reverse', range])
-    .split(/\r?\n/)
-    .filter(Boolean);
+  const rangeArgs = beforeExists
+    ? ['rev-list', '--reverse', `${from}..${to}`]
+    : ['rev-list', '--reverse', '--max-count=1', to];
+  const commits = git(rangeArgs).split(/\r?\n/).filter(Boolean);
   if (commits.length === 0) {
     console.log('No commits to lint.');
     return;
