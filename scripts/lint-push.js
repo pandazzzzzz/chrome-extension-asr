@@ -48,7 +48,15 @@ function main() {
     return;
   }
 
-  const commits = git(['rev-list', '--reverse', `${from}..${to}`])
+  const beforeExists = spawnSync('git', ['cat-file', '-e', `${from}^{commit}`], {
+    cwd: ROOT,
+    stdio: 'ignore',
+  }).status === 0;
+  if (!beforeExists) {
+    console.log(`Before SHA ${from} is unavailable (force-push); linting only ${to}.`);
+  }
+  const range = beforeExists ? `${from}..${to}` : `${to}^..${to}`;
+  const commits = git(['rev-list', '--reverse', range])
     .split(/\r?\n/)
     .filter(Boolean);
   if (commits.length === 0) {
