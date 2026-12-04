@@ -48,9 +48,17 @@ function main() {
     return;
   }
 
-  const commits = git(['rev-list', '--reverse', `${from}..${to}`])
-    .split(/\r?\n/)
-    .filter(Boolean);
+  const beforeExists = spawnSync('git', ['cat-file', '-e', `${from}^{commit}`], {
+    cwd: ROOT,
+    stdio: 'ignore',
+  }).status === 0;
+  if (!beforeExists) {
+    console.log(`Before SHA ${from} is unavailable (force-push); linting only ${to}.`);
+  }
+  const rangeArgs = beforeExists
+    ? ['rev-list', '--reverse', `${from}..${to}`]
+    : ['rev-list', '--reverse', '--max-count=1', to];
+  const commits = git(rangeArgs).split(/\r?\n/).filter(Boolean);
   if (commits.length === 0) {
     console.log('No commits to lint.');
     return;

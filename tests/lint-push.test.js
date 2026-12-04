@@ -1,5 +1,6 @@
 // Push commitlint selection tests for GitHub-generated squash commits.
 const assert = require('node:assert');
+const { spawnSync } = require('node:child_process');
 const { isGitHubSquash, messageForLint } = require('../scripts/lint-push');
 
 let pass = 0;
@@ -47,6 +48,15 @@ test('requires the generated commit bullet list', () => {
 test('exempts only the generated body, not the subject', () => {
   assert.equal(messageForLint('GitHub', squash), 'fix: harden diagnostics (#97)\n');
   assert.equal(messageForLint('Local User', squash), `${squash}\n`);
+});
+
+test('lints the rewritten commit when a force-push before SHA is unreachable', () => {
+  const current = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  const missingBefore = '0'.repeat(39) + '1';
+  const result = spawnSync(process.execPath, ['scripts/lint-push.js', missingBefore, current], {
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
