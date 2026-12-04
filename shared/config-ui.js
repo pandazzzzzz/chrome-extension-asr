@@ -10,6 +10,21 @@
  * 扩展页靠 <script src> 按顺序加载普通脚本（见 AGENTS.md「Global scripts」）。
  */
 globalThis.ConfigUI = (() => {
+  const CUSTOM_MODEL_PATTERN = /^[A-Za-z0-9._:-]+$/;
+  const CUSTOM_MODEL_MAX_LENGTH = 128;
+
+  function validateCustomModel(value) {
+    const model = String(value || '').trim();
+    if (!model) return { ok: false, value: model, error: 'Model name is required.' };
+    if (model.length > CUSTOM_MODEL_MAX_LENGTH) {
+      return { ok: false, value: model, error: `Model name must be ${CUSTOM_MODEL_MAX_LENGTH} characters or fewer.` };
+    }
+    if (!CUSTOM_MODEL_PATTERN.test(model)) {
+      return { ok: false, value: model, error: 'Use letters, numbers, dot, underscore, colon, or hyphen only.' };
+    }
+    return { ok: true, value: model };
+  }
+
   /**
    * 决定 region 下拉的选中值。
    *
@@ -91,6 +106,7 @@ globalThis.ConfigUI = (() => {
   }
 
   return {
+    validateCustomModel,
     resolveRegionSelection,
     populateRegionOptions,
     resolveModelSelection,
