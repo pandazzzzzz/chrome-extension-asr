@@ -179,6 +179,12 @@ async function makePage() {
       endpointFor: () => 'wss://example.test/inference',
     }],
     ConfigUI: {
+      validateCustomModel(value) {
+        const model = String(value || '').trim();
+        return /^[A-Za-z0-9._:-]+$/.test(model) && model.length <= 128
+          ? { ok: true, value: model }
+          : { ok: false, value: model, error: 'invalid model' };
+      },
       resolveRegionSelection: () => ({ value: 'cn-beijing' }),
       populateRegionOptions() {},
       // 透传 provider.modelSelectionFor —— 与 shared/config-ui.js 的真实行为一致。

@@ -181,6 +181,12 @@ async function testModel() {
 async function save() {
   const region = els.region.value;
   const endpoint = els.endpoint.value.trim();
+  const modelValidation = globalThis.ConfigUI.validateCustomModel(resolveModel());
+  if (!modelValidation.ok) {
+    debugEvt('config-save-error', { reason: 'invalid-model' });
+    show(`Model name must use letters, numbers, dot, underscore, colon, or hyphen.`, 'error');
+    return;
+  }
 
   // Custom 地域必须有 endpoint：这里不挡的话，region:'custom' + endpoint:'' 会被写进
   // asrConfig，而 popup 的 resolveEndpoint 对空串会回落到 provider 的默认端点（北京）——
@@ -204,7 +210,7 @@ async function save() {
       apiKey: els.apiKey.value.trim(),
       region,
       endpoint,
-      model: resolveModel(),
+      model: modelValidation.value,
       audioType: els.audioType.value,
     };
     await globalThis.ConfigStore.save(config);

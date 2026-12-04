@@ -76,12 +76,17 @@ function applyConfigToUI(config) {
 }
 
 async function persistConfig() {
+  const modelValidation = globalThis.ConfigUI.validateCustomModel(resolveModel());
+  if (!modelValidation.ok) {
+    showStatus(`Model name must use letters, numbers, dot, underscore, colon, or hyphen.`, 'error');
+    return false;
+  }
   const config = {
     provider: els.providerSelect.value,
     apiKey: els.apiKeyInput.value.trim(),
     region: els.regionSelect ? els.regionSelect.value : '',
     endpoint: els.endpointInput.value.trim(),
-    model: resolveModel(), // 下拉选中 Custom 时取手填框的值，不能读下拉本身（那是空哨兵）
+    model: modelValidation.value, // 下拉选中 Custom 时取手填框的值，不能读下拉本身（那是空哨兵）
     audioType: els.audioTypeSelect.value,
     subtitles: subtitlesEnabled,
     audioInput: selectedAudioInput,

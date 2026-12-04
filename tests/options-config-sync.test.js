@@ -133,6 +133,12 @@ function makeSandbox() {
     URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} },
     PROVIDERS: [provider],
     ConfigUI: {
+      validateCustomModel(value) {
+        const model = String(value || '').trim();
+        return /^[A-Za-z0-9._:-]+$/.test(model) && model.length <= 128
+          ? { ok: true, value: model }
+          : { ok: false, value: model, error: 'invalid model' };
+      },
       resolveRegionSelection(regions, savedRegion, savedEndpoint) {
         const has = (regions || []).some((r) => r.value === savedRegion);
         if (has) return { value: savedRegion };
