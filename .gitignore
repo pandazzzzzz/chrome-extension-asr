@@ -101,7 +101,11 @@ docs/*.local.md
 # Agent skills —— `npx modern-web-guidance install` 的产物（纯 Markdown 知识库 + 锁文件）。
 # 属工具产物而非本仓库源码，不入库；仓库的 agent 上下文以根目录 AGENTS.md 为准。
 # 需要复现时重跑该 install 命令即可（.claude/skills/ 只是指向 .agents/skills/ 的 symlink）。
-.agents/
+# 例外：本仓库维护的项目技能是源码，随仓库提交（见下方白名单）。
+.agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/background-lease-verification/
 .claude/skills/
 skills-lock.json
 

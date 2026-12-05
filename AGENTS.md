@@ -71,6 +71,21 @@ Automated checks (Node):
 
 CI (`.github/workflows/`): `ci.yml` runs the syntax check, manifest check, `npm test` and `npm run pack` on push/PR to `main` (Node 22.x), plus a `smoke` job that runs the browser smoke page in real Chrome via `tests/smoke-run.js` (puppeteer-core + the preinstalled google-chrome; loopback `serve-debug.js` with an exact-file allowlist extension; the runner also verifies the diagnostic page can load a selected local audio file) and an `e2e` job that installs CfT and runs `npm run test:e2e`; `codeql.yml` runs CodeQL static analysis (push/PR/weekly); `dependency-review.yml` checks new dependencies on PRs.
 
+## Enforced Agent Rules
+
+| Rule | Enforcement |
+| --- | --- |
+| New top-level Node suites must run in `npm test`. | `tests/test-suite-coverage.test.js` compares `tests/*.test.js` with the test script. |
+| Shared cross-context scripts must use `globalThis`, not `window`. | `tests/agent-rules.test.js` checks the shared runtime directories and worker/offscreen entry points. |
+| Keep the documented popup/side-panel shortcuts; leave `open-options` unassigned. | `tests/agent-rules.test.js` validates the manifest contract. |
+| Load the provider stack in popup, side panel, options, and offscreen. | `tests/agent-rules.test.js` checks every HTML entry point. |
+| Keep the project-local lease-verification skill tracked and free of Java/tool downloads. | `tests/agent-rules.test.js` and `tests/background-lease-verification.test.js`. |
+| Rehearse offscreen lease regressions after changing their covered handlers. | `node .agents/skills/background-lease-verification/run.js` executes the real background handler suites. |
+| Keep generated squash bodies exempt without weakening subject checks. | `tests/lint-push.test.js` and `scripts/lint-push.js`. |
+| Pin GitHub Actions to full commit SHAs with version comments. | `tests/workflow-pins.test.js`. |
+
+When correcting a repeated mistake, prefer a structural fix or executable check over another prose-only rule. Add its enforcement here; remove rules whose failure mode no longer exists.
+
 ## Coding Style & Naming Conventions
 - JavaScript/CSS/HTML use 2-space indentation and semicolons, matching current files.
 - Use descriptive `camelCase` for variables/functions (`handleTranscribe`, `showStatus`, `getActiveField`).
