@@ -57,31 +57,14 @@ Other entry points: **Side panel** keeps the panel open for long sessions;
 
 ## Tests
 
-`npm test` runs the Node unit tests: `tests/streaming.test.js` (PCM helpers,
-provider contract, model metadata, active-close handling and post-handshake
-network errors), `tests/devices.test.js` (microphone permission errors map to
-actionable Chrome settings guidance), `tests/config.test.js` (merge semantics, apiKey boundaries,
-one-shot migration and write serialization), `tests/config-ui-sync.test.js`
-(popup/side-panel cross-page edit guards), `tests/options-config-sync.test.js`
-(options-page sync and unsaved-edit guards), `tests/offscreen-messaging.test.js`
-(stream lifecycle and message-family routing), `tests/popup-record-mutex.test.js`
-(recording UI mutex, mic lease and OPFS tab-save flow), `tests/recordings.test.js`
-(tab recordings use a small OPFS reference instead of base64 messages), `tests/background-lifecycle.test.js` and
-`tests/background-arbitration.test.js` (stream generations and three-way audio
-ownership), `tests/history.test.js` (IndexedDB
-errors are not reported as empty/success, trim failures do not hide a
-successful write, and trimming follows createdAt), `tests/content-fill.test.js`
-(fill-text cannot report false success; open Shadow DOM is supported),
-`tests/recorder.test.js`
-(MediaRecorder format fallback), `tests/pcm-capture.test.js` (the ScriptProcessor
-fallback carries partial frames across callbacks),
-`tests/pack.test.js` (the packaged zip keeps every manifest-referenced path and
-no dev-only/agent artifacts), `tests/debug-redact.test.js` (diagnostic logs
-redact query/JSON/Bearer credentials), and `tests/serve-debug.test.js` (the
-diagnostics server serves only its exact page assets, blocks
-path traversal, rejects a non-loopback `Host` header, and exits cleanly when
-its port is taken).
-No browser or network needed.
+`npm test` runs every `tests/*.test.js` suite; the test script in
+`package.json` is the source of truth and `tests/test-suite-coverage.test.js`
+fails the build when a suite is missing from it. The suites cover the
+streaming provider contract and PCM helpers, config merge/migration and
+cross-page sync, offscreen and background lifecycle/arbitration, content
+filling and on-demand injection, OPFS recordings, history, packaging, the
+diagnostics server boundary, and repository rules. No browser or network
+needed.
 
 `npm run test:e2e` launches the unpacked extension in Chrome for Testing and
 drives the real popup → background → offscreen → content chain. It covers a

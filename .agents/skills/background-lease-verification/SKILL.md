@@ -15,19 +15,18 @@ controlled Chrome mocks. The coverage is in `tests/background-lifecycle.test.js`
 - The record describes the code at that commit, not uncommitted edits. After changing
   the covered code, rerun the checks and update the commit only after confirming the
   tests still describe the new behavior.
-- `background/background.js:412` `handleStreamStart`: reserve audio, assign the persisted
+- `background/background.js` `handleStreamStart`: reserve audio, assign the persisted
   stream generation, claim the token only after a successful offscreen start.
-- `background/background.js:459` `handleStreamStop`: timeout cleanup, newer-token guard,
+- `background/background.js` `handleStreamStop`: timeout cleanup, newer-token guard,
   close failure handling, and flag/lease release ordering.
-- `background/background.js:510` `handleStreamEnded`: stale generation/kind rejection,
+- `background/background.js` `handleStreamEnded`: stale generation/kind rejection,
   both-null service-worker restart recovery, and close-failure retention.
-- `background/background.js:623` `handleTabRecordStart`: offscreen sharing and generation
+- `background/background.js` `handleTabRecordStart`: offscreen sharing and generation
   claim after a successful tab start.
-- `background/background.js:696` `handleTabRecordStop`: token ownership, recovered-stop
+- `background/background.js` `handleTabRecordStop`: token ownership, recovered-stop
   behavior, and timeout cleanup.
-- `background/background.js:340` `isStreaming`, `:370` `reserveAudio`, `:387`
-  `releaseAudio`, and `:569` `isTabRecording`: persisted flag reconciliation and the
-  audio lease's cleanup paths.
+- `background/background.js` `isStreaming`, `reserveAudio`, `releaseAudio`, and
+  `isTabRecording`: persisted flag reconciliation and the audio lease's cleanup paths.
 
 ## Coverage boundary
 
