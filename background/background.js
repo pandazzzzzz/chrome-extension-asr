@@ -101,7 +101,6 @@ chrome.commands.onCommand.addListener((command) => {
 const CONTENT_BUNDLES = Object.freeze({
   [globalThis.MESSAGES.FILL_TEXT]: Object.freeze({
     files: ['messaging/messages.js', 'shared/errors.js', 'content/content.js'],
-    css: ['content/content.css'],
   }),
   [globalThis.MESSAGES.SUBTITLE_SHOW]: Object.freeze({
     files: ['messaging/messages.js', 'shared/errors.js', 'content/subtitle.js'],
@@ -147,9 +146,6 @@ async function forwardToTab(type, payload, tabId, injectOnDemand = false, freshP
   // 先发送探测，确认没有接收者后才申请当前 tab 的临时注入权限。
   const bundle = CONTENT_BUNDLES[type];
   try {
-    if (bundle.css) {
-      await chrome.scripting.insertCSS({ target: { tabId: resolvedTabId }, files: bundle.css });
-    }
     await chrome.scripting.executeScript({
       target: { tabId: resolvedTabId },
       files: bundle.files,

@@ -10,8 +10,10 @@
  * 防护边界（如实说明）：
  *   同扩展上下文的代码仍可调用 decrypt() 拿到明文——WebCrypto 在扩展内
  *   无法抵御有代码执行能力的攻击，只是把"读 storage 拿明文"抬高到
- *   "读 IDB 密钥 + 调用解密 API"。真正的纵深防御依赖 background 代理
- *   (P1) 把密钥限制在 service worker 上下文。
+ *   "读 IDB 密钥 + 调用解密 API"。把解密收口到 service worker 并不能
+ *   改变这一点：MV3 的 SW 会被回收，密钥句柄跨重启失效，且扩展页拿到
+ *   明文 API Key 后仍要把它交给 WebSocket 发起方。这里的加密只防
+ *   storage 被直接读取，不防扩展内代码执行。
  */
 globalThis.CryptoStore = (() => {
   const DB_NAME = 'asr-crypto';

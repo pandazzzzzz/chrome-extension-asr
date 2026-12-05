@@ -139,7 +139,7 @@
 ├── sidepanel/               #  〔已有〕长会话面板（复用 popup/app-*.js + popup.css）
 ├── options/                 #  〔已有〕全局设置 + 转录历史（可导出 JSON）+ 存储状态（自带同套 CSS 变量）
 ├── content/                 # 〔已有〕页面听写注入（asr:fill-text）+ 浮动字幕（asr:subtitle-*）
-│   ├── content.js / content.css
+│   ├── content.js        # 页面听写注入（无样式，不注入 CSS）
 │   └── subtitle.js         # 浮动字幕浮层（closed Shadow DOM，可拖动）
 ├── offscreen/               #  〔已有〕标签页采集 + Live Stream 会话宿主（活过 popup 关闭）
 │   ├── offscreen.html       #  加载流式依赖后依次引入下面两个脚本
