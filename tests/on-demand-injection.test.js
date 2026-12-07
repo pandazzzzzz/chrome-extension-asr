@@ -101,7 +101,7 @@ async function test(name, fn) {
       'content/content.js',
     ]);
     assert.strictEqual(page.scripts[0].target.tabId, 7);
-    assert.deepStrictEqual(Array.from(page.styles[0].files), ['content/content.css']);
+    assert.strictEqual(page.styles.length, 0, 'fill has no stylesheet to inject');
     assert.strictEqual(page.tabsSent.length, 2);
   });
 
@@ -110,7 +110,7 @@ async function test(name, fn) {
     await dispatch(page, 'asr:fill-text', { text: 'first' });
     await dispatch(page, 'asr:fill-text', { text: 'second' });
     assert.strictEqual(page.scripts.length, 1);
-    assert.strictEqual(page.styles.length, 1);
+    assert.strictEqual(page.styles.length, 0);
     assert.strictEqual(page.tabsSent.length, 3);
   });
 

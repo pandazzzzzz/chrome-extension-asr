@@ -18,6 +18,26 @@ assert.equal(
   `${skillPath} is project source; keep the .gitignore exception so it cannot disappear locally`,
 );
 assert.ok(fs.existsSync(path.join(root, skillPath)), `${skillPath} must exist`);
+const envLocalIgnored = require('node:child_process').spawnSync(
+  'git',
+  ['check-ignore', '--quiet', '--', '.env.local'],
+  { cwd: root },
+);
+const envLocalTracked = require('node:child_process').spawnSync(
+  'git',
+  ['ls-files', '--error-unmatch', '--', '.env.local'],
+  { cwd: root },
+).status === 0;
+assert.equal(
+  envLocalTracked,
+  false,
+  '.env.local holds the real API key and must never be tracked',
+);
+assert.equal(
+  envLocalIgnored.status,
+  0,
+  '.env.local must stay ignored; removing the rule would expose the real API key',
+);
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const sharedSurfaces = [
   'background/background.js',
