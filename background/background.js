@@ -348,7 +348,7 @@ async function isStreaming() {
   });
   if (ctxs.length === 0) {
     await setStreaming(false);
-    releaseAudio('stream');
+    if (audioOwner?.kind === 'stream') releaseAudio('stream');
     if (activeOffscreenToken?.kind === 'stream') activeOffscreenToken = null;
     return false;
   }
@@ -406,7 +406,8 @@ async function clearStreamingFlagUnlessReplaced(tokenAtStart) {
 }
 
 async function handleStreamStart(payload) {
-  if (!(await reserveAudio('stream'))) {
+  const streamOwner = await reserveAudio('stream') ? audioOwner : null;
+  if (!streamOwner) {
     debugEvt('mutex-rejected', { want: 'stream', held: audioOwner?.kind || audioReservation || 'unknown' });
     return { ok: false, error: globalThis.Errors.ALREADY_RECORDING };
   }
@@ -426,7 +427,7 @@ async function handleStreamStart(payload) {
       // 但若它实际已开始（结果丢失），标记与文档对账会自愈，这里只回收文档。
       if (!(await closeOffscreenDocument())) {
         // 文档关闭失败不能吞掉原始启动错误，更不能让本次租约永久占用音频互斥。
-        releaseAudio('stream');
+        releaseAudio('stream', null, streamOwner);
       }
       activeOffscreenToken = null;
       throw e;
@@ -439,15 +440,15 @@ async function handleStreamStart(payload) {
       if (result.error?.code !== globalThis.Errors.ALREADY_RECORDING.code) {
         if (!(await closeOffscreenDocument())) {
           // 清理失败只影响文档生命周期，本次启动已失败，必须释放租约。
-          releaseAudio('stream');
+          releaseAudio('stream', null, streamOwner);
         }
         activeOffscreenToken = null;
       }
-      releaseAudio('stream');
+      releaseAudio('stream', null, streamOwner);
     }
     return result;
   } catch (e) {
-    releaseAudio('stream');
+    releaseAudio('stream', null, streamOwner);
     throw e;
   }
 }
@@ -577,7 +578,7 @@ async function isTabRecording() {
   });
   if (ctxs.length === 0) {
     await setTabRecording(false);
-    releaseAudio('tab');
+    if (audioOwner?.kind === 'tab') releaseAudio('tab');
     if (activeOffscreenToken?.kind === 'tab') activeOffscreenToken = null;
     return false;
   }
@@ -617,7 +618,8 @@ async function sendToOffscreen(type, payload, timeoutMs) {
 
 // 开始录标签页：取 streamId → 通知 offscreen 开始
 async function handleTabRecordStart(payload) {
-  if (!(await reserveAudio('tab'))) {
+  const tabOwner = await reserveAudio('tab') ? audioOwner : null;
+  if (!tabOwner) {
     debugEvt('mutex-rejected', { want: 'tab-record', held: audioOwner?.kind || audioReservation || 'unknown' });
     return { ok: false, error: globalThis.Errors.ALREADY_RECORDING };
   }
@@ -625,11 +627,11 @@ async function handleTabRecordStart(payload) {
   try {
     [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   } catch (e) {
-    releaseAudio('tab');
+    releaseAudio('tab', null, tabOwner);
     throw e;
   }
   if (!tab || !tab.id) {
-    releaseAudio('tab');
+    releaseAudio('tab', null, tabOwner);
     return { ok: false, error: globalThis.Errors.NO_TAB };
   }
 
@@ -639,7 +641,7 @@ async function handleTabRecordStart(payload) {
   try {
     streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
   } catch (error) {
-    releaseAudio('tab');
+    releaseAudio('tab', null, tabOwner);
     return {
       ok: false,
       error: globalThis.createError(globalThis.Errors.TAB_CAPTURE, error.message || ''),
@@ -649,7 +651,7 @@ async function handleTabRecordStart(payload) {
   try {
     await ensureOffscreenDocument();
   } catch (e) {
-    releaseAudio('tab');
+    releaseAudio('tab', null, tabOwner);
     throw e;
   }
   let result;
@@ -660,7 +662,7 @@ async function handleTabRecordStart(payload) {
     // 同步早退,不会挂起）,销毁重建是唯一安全路径。rethrow 交给统一 catch → TIMEOUT。
     if (!(await closeOffscreenDocument())) {
       // 关闭失败不能把租约永久留给一个已经失败的启动请求。
-      releaseAudio('tab');
+      releaseAudio('tab', null, tabOwner);
     }
     activeOffscreenToken = null;
     throw e;
@@ -671,7 +673,7 @@ async function handleTabRecordStart(payload) {
     // 被拒等）意味着文档内状态不可信，销毁重建更安全。
     if (!(await closeOffscreenDocument())) {
       // 清理失败不影响本次启动已经失败的事实，必须释放租约。
-      releaseAudio('tab');
+      releaseAudio('tab', null, tabOwner);
     }
     activeOffscreenToken = null;
   }
@@ -683,7 +685,7 @@ async function handleTabRecordStart(payload) {
     debugEvt('tab-record-token-claimed', { generation: offscreenGeneration });
     await setTabRecording(true);
   } else {
-    releaseAudio('tab');
+    releaseAudio('tab', null, tabOwner);
   }
   return result;
 }
@@ -740,7 +742,7 @@ async function handleTabRecordStop() {
   // 由 isTabRecording() 的文档存在性对账兜底。
   if (result.ok && reclaimed) {
     await setTabRecording(false);
-    releaseAudio('tab');
+    releaseAudio('tab', null, ownerAtStart);
   }
   return result;
 }
