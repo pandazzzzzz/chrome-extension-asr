@@ -693,6 +693,7 @@ async function handleTabRecordStart(payload) {
 // 停止录标签页：offscreen 写入 OPFS 并返回 { file, mime, size }，随后回收文档
 async function handleTabRecordStop() {
   const tokenAtStart = activeOffscreenToken;
+  const ownerAtStart = audioOwner?.kind === 'tab' ? audioOwner : null;
   let result;
   try {
     result = await sendToOffscreen(globalThis.MESSAGES.TAB_RECORD_STOP, {}, 19000);
@@ -700,7 +701,6 @@ async function handleTabRecordStop() {
     // Same fail-safe as Live Stream: a STOP that never settles means the
     // offscreen document is wedged. Close it and release the Tab-recording
     // lease so a retry cannot deadlock on ALREADY_RECORDING.
-    const ownerAtStart = audioOwner?.kind === 'tab' ? audioOwner : null;
     const ownsTab = tokenAtStart?.kind === 'tab'
       && tokenAtStart === activeOffscreenToken;
     const newerSession = tokenAtStart === null
