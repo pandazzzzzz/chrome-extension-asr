@@ -121,7 +121,7 @@ function req(port, urlPath, headers = {}, method = 'GET') {
         '/.env.local',
         '/.git/config',
         '/.git/HEAD',
-        '/docs/HANDOFF.md',
+        '/docs/obsolete-handoff.md',
         '/temp/verify/lib.js',
         '/package.json',
         '/package-lock.json',
