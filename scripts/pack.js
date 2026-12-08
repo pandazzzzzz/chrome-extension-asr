@@ -12,7 +12,7 @@
  *
  * Exclusions follow two rules:
  *   - `.gitignore` is honored (use `git ls-files`) so local-only content never
- *     ships — notably `docs/HANDOFF.md` (marked internal/unfinished) and the
+ *     ships — notably internal handoff documents and the
  *     `temp/` harness (holds a ~200MB Chrome-for-Testing install).
  *   - distribution noise is dropped even when tracked:
  *     '*.git*', 'node_modules/', '*.zip', docs/dev/test metadata (AGENTS.md,
