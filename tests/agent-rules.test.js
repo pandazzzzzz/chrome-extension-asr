@@ -38,6 +38,27 @@ assert.equal(
   0,
   '.env.local must stay ignored; removing the rule would expose the real API key',
 );
+
+const trackedFiles = require('node:child_process').execFileSync(
+  'git',
+  ['ls-files', '-z'],
+  { cwd: root, encoding: 'utf8' },
+).split('\0').filter(Boolean);
+const allowedFakeKeys = new Set([
+  'tests/debug-redact.js',
+  'tests/debug-redact.test.js',
+  'tests/format.test.js',
+  'tests/options-config-sync.test.js',
+]);
+for (const file of trackedFiles) {
+  if (allowedFakeKeys.has(file)) continue;
+  const source = fs.readFileSync(path.join(root, file), 'utf8');
+  assert.doesNotMatch(
+    source,
+    /sk-[A-Za-z0-9._-]{20,}/,
+    `${file} must not contain a real-looking API key`,
+  );
+}
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const sharedSurfaces = [
   'background/background.js',
