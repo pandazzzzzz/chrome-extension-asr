@@ -6,7 +6,13 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const CONFIG_PATH = path.join(os.homedir(), '.chrome-asr-test.env');
-const KEYS = ['ASR_TEST_API_KEY', 'ASR_TEST_ENDPOINT', 'ASR_TEST_MODEL'];
+const KEYS = [
+  'ASR_TEST_API_KEY',
+  'ASR_TEST_ENDPOINT',
+  'ASR_TEST_MODEL',
+  'ASR_TEST_SPEECH',
+  'ASR_TEST_EXPECT',
+];
 
 function loadLocalEnv() {
   let contents;

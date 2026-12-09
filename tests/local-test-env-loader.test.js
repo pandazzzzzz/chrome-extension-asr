@@ -57,12 +57,16 @@ const body = [
   '# comment',
   'ASR_TEST_API_KEY=file-key',
   'ASR_TEST_MODEL=file-model',
+  'ASR_TEST_SPEECH=C:/test-audio/reference.wav',
+  'ASR_TEST_EXPECT=verified reference transcript',
   'UNRELATED=ignored',
 ].join('\n');
 
 const fromFile = runWithEnv({}, { [configName]: body })[0];
 assert.equal(fromFile.env.ASR_TEST_API_KEY, 'file-key');
 assert.equal(fromFile.env.ASR_TEST_MODEL, 'file-model');
+assert.equal(fromFile.env.ASR_TEST_SPEECH, 'C:/test-audio/reference.wav');
+assert.equal(fromFile.env.ASR_TEST_EXPECT, 'verified reference transcript');
 assert.equal(fromFile.env.UNRELATED, undefined);
 assert.equal(fromFile.args[0], 'C:/npm/bin/npm-cli.js');
 assert.equal(fromFile.args[1], 'run');
