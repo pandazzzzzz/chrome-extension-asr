@@ -723,7 +723,7 @@ async function runRecordTabSuite({ browser, extension, extensionId, targetPage, 
 async function runRealNetworkSuite({ browser, extensionId, targetPage }) {
   const apiKey = process.env.ASR_TEST_API_KEY;
   if (!apiKey) {
-    console.log('  SKIP | real network (ASR_TEST_API_KEY is not set)');
+    console.log('  SKIP | real network (ASR_TEST_API_KEY is not set; use npm run test:e2e:real to load the external config)');
     return;
   }
   if (!process.env.ASR_TEST_SPEECH) {
@@ -1069,7 +1069,7 @@ async function main() {
         await runRealNetworkSuite({ browser, extensionId, targetPage });
       });
     } else {
-      console.log('  SKIP | real network (ASR_TEST_API_KEY is not set)');
+      console.log('  SKIP | real network (ASR_TEST_API_KEY is not set; use npm run test:e2e:real to load the external config)');
     }
 
     // The download folder belongs to this browser: Chrome keeps it open while it

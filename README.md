@@ -72,14 +72,16 @@ mock WebSocket stream, 16k/8k run-task sample rates, partial/final text,
 floating subtitles, fill-text, history, and Record Tab, without network access.
 Install the browser once with
 `npx browsers install chrome@stable --path .cache/chrome`, or set
-`E2E_CHROME_PATH`. Set `ASR_TEST_SPEECH` (a local WAV used as the fake
-microphone input) to run the real-network suite. `npm run test:e2e:real` loads
-`ASR_TEST_API_KEY`, `ASR_TEST_ENDPOINT`, and `ASR_TEST_MODEL` from
+`E2E_CHROME_PATH`. `npm run test:e2e:real` loads `ASR_TEST_API_KEY`,
+`ASR_TEST_ENDPOINT`, `ASR_TEST_MODEL`, `ASR_TEST_SPEECH` (a local WAV used as
+the fake microphone input), and the optional `ASR_TEST_EXPECT` from
 `%USERPROFILE%\.chrome-asr-test.env` on Windows (or `$HOME/.chrome-asr-test.env`
 elsewhere) when those variables are not already set in the shell. Copy
 `.env.example` to that external path and fill it there; never place the filled
-file inside the repository. The suite is skipped with an explicit message when
-a required variable is missing. It runs in a fresh browser so earlier
+file inside the repository. Set `ASR_TEST_EXPECT` to the WAV's verified
+transcript to assert the final result and history; punctuation and whitespace
+are ignored. The suite is skipped with an explicit message when a required
+variable is missing. It runs in a fresh browser so earlier
 mock-offscreen documents cannot disturb fake microphone capture.
 
 ## WebSocket authentication note

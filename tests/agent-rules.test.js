@@ -38,6 +38,33 @@ assert.equal(
   0,
   '.env.local must stay ignored; removing the rule would expose the real API key',
 );
+
+const trackedFiles = require('node:child_process').execFileSync(
+  'git',
+  ['ls-files', '-z'],
+  { cwd: root, encoding: 'utf8' },
+).split('\0').filter(Boolean);
+const allowedFakeKey = 'sk-secret.proxy.example';
+const keyPattern = new RegExp('sk-[A-Za-z0-9._-]{20,}');
+for (const file of trackedFiles) {
+  const source = fs.readFileSync(path.join(root, file), 'utf8')
+    .split(allowedFakeKey).join('');
+  assert.doesNotMatch(
+    source,
+    keyPattern,
+    `${file} must not contain an API key other than the exact approved fake value`,
+  );
+}
+assert.doesNotMatch(
+  'sk-secret.proxy.example suffix'.split(allowedFakeKey).join(''),
+  keyPattern,
+  'the exact fake value remains accepted',
+);
+assert.match(
+  ['sk-new', 'fixture-value-that-is-not-approved'].join('-').split(allowedFakeKey).join(''),
+  keyPattern,
+  'a second key in a previously exempt file is still rejected',
+);
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const sharedSurfaces = [
   'background/background.js',
