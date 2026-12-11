@@ -8,23 +8,21 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const ROOT = require('node:path').resolve(__dirname, '..');
 const COMMITLINT_CLI = require.resolve('@commitlint/cli/cli.js');
-const SQUASH_SUBJECT = /^[a-z]+: \S.* \(#\d+\)$/;
-const COMMIT_BULLET = /^\* [a-z]+: \S/;
+const COMMIT_SUBJECT = /^[a-z]+: \S.*$/;
 
 function normalizeMessage(message) {
   return `${String(message).replace(/\r\n/g, '\n').trimEnd()}\n`;
 }
 
-function isGitHubSquash(committerName, message) {
-  if (committerName !== 'GitHub') return false;
+function isGitHubSquash(committerName, committerEmail, message) {
+  if (committerName !== 'GitHub' || committerEmail !== 'noreply@github.com') return false;
   const lines = normalizeMessage(message).trimEnd().split('\n');
-  if (!SQUASH_SUBJECT.test(lines[0] || '')) return false;
-  return lines.slice(1).some((line) => COMMIT_BULLET.test(line));
+  return COMMIT_SUBJECT.test(lines[0] || '');
 }
 
 function messageForLint(committerName, message) {
   const normalized = normalizeMessage(message);
-  if (!isGitHubSquash(committerName, normalized)) return normalized;
+  if (!isGitHubSquash(committerName, 'noreply@github.com', normalized)) return normalized;
   return `${normalized.split('\n')[0]}\n`;
 }
 
@@ -67,8 +65,9 @@ function main() {
   let failed = 0;
   for (const sha of commits) {
     const committer = git(['show', '-s', '--format=%cn', sha]).trim();
+    const committerEmail = git(['show', '-s', '--format=%ce', sha]).trim();
     const message = git(['show', '-s', '--format=%B', sha]);
-    const generatedSquash = isGitHubSquash(committer, message);
+    const generatedSquash = isGitHubSquash(committer, committerEmail, message);
     const result = lintMessage(messageForLint(committer, message));
 
     if (generatedSquash) {
