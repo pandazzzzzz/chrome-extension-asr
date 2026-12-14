@@ -41,28 +41,29 @@ const customSquash = [
   'Load all real E2E config.',
 ].join('\n');
 
-test('detects a GitHub-generated squash commit', () => {
-  assert.equal(isGitHubSquash('GitHub', 'noreply@github.com', squash), true);
+test('requires GitHub merge evidence for a squash commit', () => {
+  assert.equal(isGitHubSquash('GitHub', 'noreply@github.com', squash, false), false);
+  assert.equal(isGitHubSquash('GitHub', 'noreply@github.com', squash, true), true);
 });
 
 test('detects a squash commit with a custom subject', () => {
-  assert.equal(isGitHubSquash('GitHub', 'noreply@github.com', customSquash), true);
+  assert.equal(isGitHubSquash('GitHub', 'noreply@github.com', customSquash, true), true);
 });
 
 test('does not detect a normal commit from GitHub', () => {
-  assert.equal(isGitHubSquash('GitHub', 'user@example.com', 'fix: harden diagnostics\n\nBody'), false);
+  assert.equal(isGitHubSquash('GitHub', 'user@example.com', squash, true), false);
 });
 
 test('does not detect a squash-shaped message from a local author', () => {
-  assert.equal(isGitHubSquash('Local User', 'noreply@github.com', squash), false);
+  assert.equal(isGitHubSquash('Local User', 'noreply@github.com', squash, true), false);
 });
 
-test('requires the generated commit bullet list', () => {
-  assert.equal(isGitHubSquash('GitHub', 'noreply@github.com', 'Merge pull request #97\n\nBody'), false);
+test('rejects a non-Conventional subject even with merge evidence', () => {
+  assert.equal(isGitHubSquash('GitHub', 'noreply@github.com', 'Merge pull request #97\n\nBody', true), false);
 });
 
 test('detects a squash commit with custom body formatting', () => {
-  assert.equal(isGitHubSquash('GitHub', 'noreply@github.com', 'test: guard tracked API keys\n\nCustom body.'), true);
+  assert.equal(isGitHubSquash('GitHub', 'noreply@github.com', 'test: guard tracked API keys\n\nCustom body.', true), true);
 });
 
 test('detects a squash commit with two custom body paragraphs', () => {
@@ -73,14 +74,20 @@ test('detects a squash commit with two custom body paragraphs', () => {
     '',
     'Also load speech and expectation settings externally.',
   ].join('\n');
-  assert.equal(isGitHubSquash('GitHub', 'noreply@github.com', customMessage), true);
-  assert.equal(messageForLint('GitHub', customMessage), 'test: guard tracked API keys\n');
+  assert.equal(isGitHubSquash('GitHub', 'noreply@github.com', customMessage, true), true);
+  assert.equal(messageForLint(customMessage, true), 'test: guard tracked API keys\n');
 });
 
 test('exempts only the generated body, not the subject', () => {
-  assert.equal(messageForLint('GitHub', squash), 'fix: harden diagnostics (#97)\n');
-  assert.equal(messageForLint('GitHub', customSquash), 'test: guard tracked API keys\n');
-  assert.equal(messageForLint('Local User', squash), `${squash}\n`);
+  assert.equal(messageForLint(squash, true), 'fix: harden diagnostics (#97)\n');
+  assert.equal(messageForLint(customSquash, true), 'test: guard tracked API keys\n');
+  assert.equal(messageForLint(squash, false), `${squash}\n`);
+});
+
+test('a GitHub identity without merge evidence keeps body linting enabled', () => {
+  const message = 'fix: ordinary push\n\n' + 'x'.repeat(100);
+  assert.equal(isGitHubSquash('GitHub', 'noreply@github.com', message, false), false);
+  assert.equal(messageForLint(message, false), `${message}\n`);
 });
 
 test('lints the rewritten commit when a force-push before SHA is unreachable', () => {
