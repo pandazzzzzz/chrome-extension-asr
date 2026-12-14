@@ -8,22 +8,31 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const ROOT = require('node:path').resolve(__dirname, '..');
 const COMMITLINT_CLI = require.resolve('@commitlint/cli/cli.js');
-const COMMIT_SUBJECT = /^[a-z]+: \S.*$/;
 
 function normalizeMessage(message) {
   return `${String(message).replace(/\r\n/g, '\n').trimEnd()}\n`;
 }
 
-function isGitHubSquash(committerName, committerEmail, message) {
+function isGitHubSquash(committerName, committerEmail, message, githubEvidence) {
+  if (!githubEvidence) return false;
   if (committerName !== 'GitHub' || committerEmail !== 'noreply@github.com') return false;
   const lines = normalizeMessage(message).trimEnd().split('\n');
-  return COMMIT_SUBJECT.test(lines[0] || '');
+  return /^[a-z]+: \S.*$/.test(lines[0] || '');
 }
 
-function messageForLint(committerName, message) {
+function messageForLint(message, generatedSquash) {
   const normalized = normalizeMessage(message);
-  if (!isGitHubSquash(committerName, 'noreply@github.com', normalized)) return normalized;
+  if (!generatedSquash) return normalized;
   return `${normalized.split('\n')[0]}\n`;
+}
+
+function hasGitHubMergeEvidence(sha) {
+  if (!process.env.GITHUB_TOKEN || !process.env.GITHUB_REPOSITORY) return false;
+  const query = `.[] | select(.merged_at != null and .merge_commit_sha == "${sha}") | .number`;
+  const result = spawnSync('gh', [
+    'api', `repos/${process.env.GITHUB_REPOSITORY}/commits/${sha}/pulls`, '--jq', query,
+  ], { cwd: ROOT, encoding: 'utf8' });
+  return result.status === 0 && result.stdout.trim() !== '';
 }
 
 function git(args) {
@@ -67,8 +76,8 @@ function main() {
     const committer = git(['show', '-s', '--format=%cn', sha]).trim();
     const committerEmail = git(['show', '-s', '--format=%ce', sha]).trim();
     const message = git(['show', '-s', '--format=%B', sha]);
-    const generatedSquash = isGitHubSquash(committer, committerEmail, message);
-    const result = lintMessage(messageForLint(committer, message));
+    const generatedSquash = isGitHubSquash(committer, committerEmail, message, hasGitHubMergeEvidence(sha));
+    const result = lintMessage(messageForLint(message, generatedSquash));
 
     if (generatedSquash) {
       console.log(`GitHub squash body limits exempt for ${sha.slice(0, 7)}.`);

@@ -101,6 +101,7 @@ jobs:
         env:
           FROM_SHA: ${{ github.event.before }}
           TO_SHA: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/lint-push.js "$FROM_SHA" "$TO_SHA"
 
   # Real-browser smoke: the page exercises WebCrypto + IndexedDB through the
