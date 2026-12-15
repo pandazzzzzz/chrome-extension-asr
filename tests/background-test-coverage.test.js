@@ -11,5 +11,7 @@ const testScript = packageJson.scripts.test;
 assert.match(testScript, /tests\/background-events\.test\.js/);
 assert.ok(fs.existsSync(path.join(root, 'tests/background-events.test.js')));
 assert.ok(fs.existsSync(path.join(root, 'tests/background-runtime.js')));
+assert.match(testScript, /tests\/background-routing\.test\.js/);
+assert.ok(fs.existsSync(path.join(root, 'tests/background-routing.test.js')));
 
 console.log('PASS | background event coverage runs in the default test suite');

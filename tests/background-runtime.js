@@ -24,6 +24,7 @@ function createBackgroundRuntime() {
   const sandbox = {
     console,
     Date,
+    URL,
     setTimeout,
     clearTimeout,
     importScripts: (...files) => {
