@@ -6,11 +6,8 @@
 // 断言 busy/active 路径的按钮在 ended 广播后保持禁用。
 const path = require('node:path');
 const vm = require('node:vm');
-const fs = require('node:fs');
 const assert = require('node:assert');
 const { loadPopupRuntime } = require('./popup-runtime');
-
-const root = path.resolve(__dirname, '..');
 
 async function flushAsync() {
   for (let i = 0; i < 10; i++) await Promise.resolve();
@@ -217,6 +214,7 @@ async function makePopup(options = {}) {
     assert.strictEqual(els.streamBtn.disabled, false, 'stream button should reset after ended');
     assert.strictEqual(els.recordBtn.disabled, false, 'idle mic path should be enabled');
     assert.strictEqual(els.tabRecordBtn.disabled, false, 'idle tab path should be enabled');
+    console.log('PASS | ended broadcast resets an idle popup');
   }
   {
     const { sandbox, els, listeners } = await makePopup();
@@ -233,6 +231,7 @@ async function makePopup(options = {}) {
     });
     assert.strictEqual(els.streamBtn.disabled, true, 'mic path keeps stream path locked (#71)');
     assert.strictEqual(els.tabRecordBtn.disabled, true, 'mic path keeps tab path locked (#71)');
+    console.log('PASS | ended broadcast preserves an active recording mutex');
   }
   {
     const { els, listeners } = await makePopup();
@@ -250,7 +249,6 @@ async function makePopup(options = {}) {
     assert.strictEqual(els.resultText.value, 'one two next done');
     console.log('PASS | popup accumulates bounded stream deltas');
   }
-  console.log('PASS | ended broadcast resets only idle paths (#71)');
   {
     const { sandbox, els } = await makePopup();
     // Model the exact stop path: the call resolves while its own busy flag is
