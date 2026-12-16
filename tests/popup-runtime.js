@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
+const popupSources = new Map();
 const POPUP_SCRIPTS = [
   'app-state.js',
   'app-ui.js',
@@ -16,7 +17,11 @@ const POPUP_SCRIPTS = [
 
 function loadPopupRuntime(vm, sandbox) {
   for (const name of POPUP_SCRIPTS) {
-    const source = fs.readFileSync(path.join(root, 'popup', name), 'utf8');
+    let source = popupSources.get(name);
+    if (!source) {
+      source = fs.readFileSync(path.join(root, 'popup', name), 'utf8');
+      popupSources.set(name, source);
+    }
     vm.runInContext(source, sandbox, { filename: `popup/${name}` });
   }
 }
