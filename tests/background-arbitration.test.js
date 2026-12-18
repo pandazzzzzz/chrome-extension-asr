@@ -208,6 +208,22 @@ async function flush() {
     console.log('PASS | crashed Stream owner is reconciled before the next lease');
   }
 
+  {
+    const page = makeSandbox();
+    const streamStart = dispatch(
+      page,
+      'asr:stream-start',
+      { providerId: 'qwen', apiKey: 'x', model: 'm' },
+    );
+    const tabStart = dispatch(page, 'asr:tab-record-start');
+    const [stream, tab] = await Promise.all([streamStart, tabStart]);
+    const successfulStarts = [stream, tab].filter((result) => result?.ok);
+    assert.equal(successfulStarts.length, 1, 'concurrent stream and tab starts must not both acquire');
+    const ownerKind = await vm.runInContext('audioOwner?.kind', page.sandbox);
+    assert.ok(['stream', 'tab'].includes(ownerKind), 'the winning path must own the audio lease');
+    console.log('PASS | concurrent different-kind starts keep exactly one owner');
+  }
+
   process.exit(0);
 })().catch((e) => {
   console.error(e);
