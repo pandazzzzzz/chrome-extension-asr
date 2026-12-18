@@ -11,7 +11,7 @@ controlled Chrome mocks. The coverage is in `tests/background-lifecycle.test.js`
 
 ## Coverage record
 
-- Synced source commit: `PENDING_SYNC_COMMIT`.
+- Synced source commit: `0db77078dc4c13dbca28d0eda6f56d4931b2497e`.
 - The record describes the code at that commit, not uncommitted edits. After changing
   the covered code, rerun the checks and update the commit only after confirming the
   tests still describe the new behavior.
