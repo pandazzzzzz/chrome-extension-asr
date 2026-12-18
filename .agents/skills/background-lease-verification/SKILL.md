@@ -11,7 +11,7 @@ controlled Chrome mocks. The coverage is in `tests/background-lifecycle.test.js`
 
 ## Coverage record
 
-- Synced source commit: `38f4a0c1c34d3de63d982f4f84aec6dd344b3980`.
+- Synced source commit: `PENDING_SYNC_COMMIT`.
 - The record describes the code at that commit, not uncommitted edits. After changing
   the covered code, rerun the checks and update the commit only after confirming the
   tests still describe the new behavior.
@@ -32,8 +32,9 @@ controlled Chrome mocks. The coverage is in `tests/background-lifecycle.test.js`
 
 These suites reach the helper functions through message handlers; they do not directly
 test `reserveAudio`, `releaseAudio`, `isStreaming`, or `isTabRecording`. Concurrent
-different-kind `reserveAudio` calls and their exact lease-state outcomes are therefore
-not covered here. Do not claim that these tests prove a general single-owner invariant.
+different-kind starts are covered through the Stream and Tab message handlers, including
+the reservation check that keeps exactly one owner. They do not prove a general
+single-owner invariant for direct helper calls.
 
 ## Run the check
 
