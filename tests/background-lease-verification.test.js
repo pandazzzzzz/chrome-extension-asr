@@ -24,7 +24,8 @@ for (const name of [
 assert.match(skill, /Code-executing regression coverage, not a TLA\+ proof/i);
 assert.match(skill, /never launches Java, downloads tools, or executes a temporary JDK/);
 assert.match(skill, /do not directly\s+test `reserveAudio`, `releaseAudio`, `isStreaming`, or `isTabRecording`/i);
-assert.match(skill, /Do not claim that these tests prove a general single-owner invariant/);
+assert.match(skill, /different-kind starts are covered through the Stream and Tab message handlers/i);
+assert.match(skill, /They do not prove a general\s+single-owner invariant for direct helper calls/);
 
 const source = fs.readFileSync(path.join(root, 'background/background.js'), 'utf8');
 for (const name of [
