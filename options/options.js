@@ -184,7 +184,7 @@ async function save() {
   const modelValidation = globalThis.ConfigUI.validateCustomModel(resolveModel());
   if (!modelValidation.ok) {
     debugEvt('config-save-error', { reason: 'invalid-model' });
-    show(`Model name must use letters, numbers, dot, underscore, colon, or hyphen.`, 'error');
+    show(modelValidation.error, 'error');
     return;
   }
 

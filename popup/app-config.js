@@ -78,7 +78,7 @@ function applyConfigToUI(config) {
 async function persistConfig() {
   const modelValidation = globalThis.ConfigUI.validateCustomModel(resolveModel());
   if (!modelValidation.ok) {
-    showStatus(`Model name must use letters, numbers, dot, underscore, colon, or hyphen.`, 'error');
+    showStatus(modelValidation.error, 'error');
     return false;
   }
   const config = {
