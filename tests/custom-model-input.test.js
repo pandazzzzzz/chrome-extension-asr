@@ -164,6 +164,26 @@ await t('validateCustomModel accepts plain model names and dated snapshots', () 
   }
 });
 
+await t('validateCustomModel normalizes full-width punctuation from a Chinese IME', () => {
+  const validate = globalThis.ConfigUI.validateCustomModel;
+  // 中文输入法在中文态打出的连字符是全角 U+FF0D，肉眼与 "-" 无异。
+  assert.deepStrictEqual(validate('paraformer－realtime－v2'), {
+    ok: true,
+    value: 'paraformer-realtime-v2',
+  });
+  assert.deepStrictEqual(validate('Ｑwen－Audio'), { ok: true, value: 'Qwen-Audio' });
+});
+
+await t('validateCustomModel names the offending character instead of only the charset', () => {
+  const validate = globalThis.ConfigUI.validateCustomModel;
+  const result = validate('model name');
+  assert.strictEqual(result.ok, false);
+  assert.match(result.error, /Offending character: " " \(U\+0020\)/);
+  const empty = validate('   ');
+  assert.strictEqual(empty.ok, false);
+  assert.strictEqual(empty.error, 'Model name is required.');
+});
+
 await t('validateCustomModel rejects control, delimiter, and oversized input', () => {
   const validate = globalThis.ConfigUI.validateCustomModel;
   for (const value of [

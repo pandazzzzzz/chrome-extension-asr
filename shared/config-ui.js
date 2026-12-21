@@ -13,14 +13,44 @@ globalThis.ConfigUI = (() => {
   const CUSTOM_MODEL_PATTERN = /^[A-Za-z0-9._:-]+$/;
   const CUSTOM_MODEL_MAX_LENGTH = 128;
 
+  /**
+   * 全角 ASCII 标点归一化成半角（U+FF01–U+FF5E → U+0021–U+007E），
+   * 全角空格 U+3000 → 普通空格。
+   *
+   * 起因：中文输入法在中文态下打出的连字符是全角 "－"(U+FF0D)，肉眼看与
+   * "-" 完全一样，却过不了上面的字符集校验，用户看到的提示又只说"只能用
+   * 字母数字"，指向错误的根因。归一化放在边界（校验函数）里做一次，
+   * 存进配置的模型名永远是半角。
+   */
+  function normalizeModelName(value) {
+    const raw = String(value == null ? '' : value);
+    let out = '';
+    for (const ch of raw) {
+      const code = ch.codePointAt(0);
+      if (code >= 0xff01 && code <= 0xff5e) out += String.fromCharCode(code - 0xfee0);
+      else if (code === 0x3000) out += ' ';
+      else out += ch;
+    }
+    return out.trim();
+  }
+
   function validateCustomModel(value) {
-    const model = String(value || '').trim();
+    const model = normalizeModelName(value);
     if (!model) return { ok: false, value: model, error: 'Model name is required.' };
     if (model.length > CUSTOM_MODEL_MAX_LENGTH) {
       return { ok: false, value: model, error: `Model name must be ${CUSTOM_MODEL_MAX_LENGTH} characters or fewer.` };
     }
     if (!CUSTOM_MODEL_PATTERN.test(model)) {
-      return { ok: false, value: model, error: 'Use letters, numbers, dot, underscore, colon, or hyphen only.' };
+      // 报出具体是哪个字符坏了：字符集报错指向笼统，用户看不出自己输入的
+      // 名字哪里有问题（真实案例：中文输入法打出的全角连字符 U+FF0D）。
+      const offending = Array.from(model).find((ch) => !CUSTOM_MODEL_PATTERN.test(ch)) || model[0];
+      const code = offending.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+      return {
+        ok: false,
+        value: model,
+        error: `Model name must use letters, numbers, dot, underscore, colon, or hyphen. `
+          + `Offending character: ${JSON.stringify(offending)} (U+${code}).`,
+      };
     }
     return { ok: true, value: model };
   }
@@ -106,6 +136,7 @@ globalThis.ConfigUI = (() => {
   }
 
   return {
+    normalizeModelName,
     validateCustomModel,
     resolveRegionSelection,
     populateRegionOptions,
