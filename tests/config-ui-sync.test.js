@@ -237,6 +237,22 @@ async function makePage() {
     assert.strictEqual(els.testModelBtn.disabled, false);
   });
 
+  await t('Test model: quota failure explains the inference-gateway mismatch', async () => {
+    const { sandbox, els } = await makePage();
+    sandbox.PROVIDERS[0].testConnection = async () => ({
+      ok: false,
+      code: 'FREE_QUOTA_EXHAUSTED',
+      error: 'The free quota has been exhausted.',
+    });
+    await sandbox.testModel();
+    assert.strictEqual(
+      els.statusDiv.textContent,
+      'Model test failed: the account free quota is exhausted. ' +
+      'The console quota list can lag behind the inference gateway. ' +
+      'Server: The free quota has been exhausted.',
+    );
+  });
+
   await t('Subtitles: idle toggle explains that Live Stream is required', async () => {
     const { els } = await makePage();
     assert.strictEqual(typeof els.subtitleBtn.listeners.click, 'function');

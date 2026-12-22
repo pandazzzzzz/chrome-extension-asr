@@ -14,6 +14,7 @@ globalThis.Errors = Object.freeze(
 
       // API 类
       API_ERROR: { code: 'API_ERROR', message: 'Provider API error' },
+      FREE_QUOTA_EXHAUSTED: { code: 'FREE_QUOTA_EXHAUSTED', message: 'Free quota is exhausted' },
       NETWORK: { code: 'NETWORK', message: 'Network error' },
 
       // 存储类

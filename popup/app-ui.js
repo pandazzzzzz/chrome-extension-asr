@@ -283,9 +283,15 @@ async function testModel() {
       model: resolveModel() || provider.defaultStreamModel,
       endpoint: resolveEndpoint(provider),
     });
-    showStatus(result.ok
-      ? `Model test passed: ${result.model}.`
-      : `Model test failed: ${result.error}`, result.ok ? 'success' : 'error');
+    if (result.ok) {
+      showStatus(`Model test passed: ${result.model}.`, 'success');
+    } else if (result.code === 'FREE_QUOTA_EXHAUSTED') {
+      showStatus('Model test failed: the account free quota is exhausted. ' +
+        'The console quota list can lag behind the inference gateway. ' +
+        `Server: ${result.error}`, 'error');
+    } else {
+      showStatus(`Model test failed: ${result.error}`, 'error');
+    }
   } catch (error) {
     showStatus(`Model test failed: ${error.message}`, 'error');
   } finally {

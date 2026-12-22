@@ -21,6 +21,7 @@ globalThis.Errors = {
   UNKNOWN: { code: 'UNKNOWN', message: 'u' },
   NETWORK: { code: 'NETWORK', message: 'n' },
   API_ERROR: { code: 'API_ERROR', message: 'a' },
+  FREE_QUOTA_EXHAUSTED: { code: 'FREE_QUOTA_EXHAUSTED', message: 'free quota' },
 };
 globalThis.createError = (def, msg) => {
   const e = new Error(msg || def.message);
@@ -254,6 +255,22 @@ t('Qwen.testConnection: 服务端 task-failed 返回可读错误', async () => {
     const result = await probe;
     assert.strictEqual(result.ok, false);
     assert.match(result.error, /Model is not available/);
+  });
+});
+t('Qwen.testConnection: AllocationQuota.FreeTierOnly 保留专属错误码', async () => {
+  await withFakeSocket(async (sockets) => {
+    const probe = Q.testConnection({ apiKey: 'k', model: 'paraformer-realtime-v2' });
+    sockets[0].onmessage({ data: JSON.stringify({ header: {
+      event: 'task-failed',
+      error_code: 'AllocationQuota.FreeTierOnly',
+      error_message: 'The free quota has been exhausted.',
+    } }) });
+    const result = await probe;
+    assert.deepStrictEqual(result, {
+      ok: false,
+      code: 'FREE_QUOTA_EXHAUSTED',
+      error: 'The free quota has been exhausted.',
+    });
   });
 });
 t('Qwen.testConnection: 握手网络错误返回失败而不是抛出', async () => {

@@ -250,6 +250,19 @@ function changeEvent(config) {
     await sandbox.testModel();
     assert.strictEqual(els.status.textContent, 'Model test failed: Model is not available');
     assert.strictEqual(els.testModelBtn.disabled, false);
+
+    sandbox.PROVIDERS[0].testConnection = async () => ({
+      ok: false,
+      code: 'FREE_QUOTA_EXHAUSTED',
+      error: 'The free quota has been exhausted.',
+    });
+    await sandbox.testModel();
+    assert.strictEqual(
+      els.status.textContent,
+      'Model test failed: the account free quota is exhausted. ' +
+      'The console quota list can lag behind the inference gateway. ' +
+      'Server: The free quota has been exhausted.',
+    );
   });
 
   await t('onChanged: external config is applied through decrypted ConfigStore.load', async () => {

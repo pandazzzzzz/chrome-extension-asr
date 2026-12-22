@@ -324,11 +324,13 @@ class QwenProvider extends BaseProvider {
           break;
         case 'task-failed':
           // 服务端失败并会关闭连接：上报错误并解锁等待
+          const quotaCode = header.error_code === 'AllocationQuota.FreeTierOnly';
           track('task-failed', {
             message: header.error_message || header.error_code || 'Realtime task failed',
+            errorCode: header.error_code,
           });
           fail(globalThis.createError(
-            globalThis.Errors.API_ERROR,
+            quotaCode ? globalThis.Errors.FREE_QUOTA_EXHAUSTED : globalThis.Errors.API_ERROR,
             header.error_message || header.error_code || 'Realtime task failed',
           ));
           break;
@@ -485,12 +487,12 @@ class QwenProvider extends BaseProvider {
         onError(error) { failure = error; },
       });
       await session.ready;
-      if (failure) return { ok: false, error: failure.message };
+      if (failure) return { ok: false, code: failure.code, error: failure.message };
       await session.stop();
-      if (failure) return { ok: false, error: failure.message };
+      if (failure) return { ok: false, code: failure.code, error: failure.message };
       return { ok: true, model: streamModel };
     } catch (error) {
-      return { ok: false, error: error?.message || String(error) };
+      return { ok: false, code: error?.code, error: error?.message || String(error) };
     } finally {
       session?.close();
     }
