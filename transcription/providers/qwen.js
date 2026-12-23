@@ -474,6 +474,11 @@ class QwenProvider extends BaseProvider {
    * Validate credentials and model availability without sending any audio.
    * A run-task handshake exercises the same protocol as Live Stream; a bare
    * WebSocket connection alone cannot prove that the selected model is usable.
+   *
+   * 结论层级：拿到 task-started 即证明 key/模型/端点可调用 —— 测试成功；
+   * 此后 finish-task 收尾阶段的服务端错误（如 AllocationQuota 额度闸门）
+   * 属细节，不翻转结论。只有握手阶段的失败（key 无效、模型不可用、
+   * 网络不通）才返回失败结果，供 UI 细分错误类型。
    */
   static async testConnection({ apiKey, model, endpoint }) {
     const streamModel = model || this.defaultStreamModel;
@@ -489,7 +494,6 @@ class QwenProvider extends BaseProvider {
       await session.ready;
       if (failure) return { ok: false, code: failure.code, error: failure.message };
       await session.stop();
-      if (failure) return { ok: false, code: failure.code, error: failure.message };
       return { ok: true, model: streamModel };
     } catch (error) {
       return { ok: false, code: error?.code, error: error?.message || String(error) };
