@@ -282,17 +282,20 @@ t('Qwen.testConnection: 握手网络错误返回失败而不是抛出', async ()
     assert.match(result.error, /API key|handshake/);
   });
 });
-t('Qwen.testConnection: 关闭阶段失败不得误报成功', async () => {
+t('Qwen.testConnection: task-started 后收尾期失败不翻转成功结论', async () => {
   await withFakeSocket(async (sockets) => {
     const probe = Q.testConnection({ apiKey: 'k', model: 'fun-asr-realtime' });
     sockets[0].onmessage({ data: JSON.stringify({ header: { event: 'task-started' } }) });
     await Promise.resolve();
     sockets[0].onmessage({ data: JSON.stringify({ header: {
-      event: 'task-failed', error_message: 'Shutdown failed',
+      event: 'task-failed',
+      error_code: 'AllocationQuota.FreeTierOnly',
+      error_message: 'The free quota has been exhausted.',
     } }) });
     const result = await probe;
-    assert.strictEqual(result.ok, false);
-    assert.match(result.error, /Shutdown failed/);
+    // 拿到 task-started 即证明 key/模型/端点可调用 —— 收尾阶段的额度闸门
+    // 是细节，不把测试翻红（用户实测：控制台有额度、网关 finish-task 拒绝）。
+    assert.deepStrictEqual(result, { ok: true, model: 'fun-asr-realtime' });
   });
 });
 t('Qwen.createStreamSession: 非 run-task 模型被拒绝', () => {
