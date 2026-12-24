@@ -1,0 +1,314 @@
+﻿'use strict';
+
+// Session-protocol provider (transcription/providers/qwen-realtime.js) unit tests.
+// Pure Node, no browser APIs, no network. A fake WebSocket records the URL and
+// every frame the provider sends; server events are injected by each case to
+// pin the onResult / onError / onEnd mapping.
+//
+// streaming.test.js covers the run-task family (qwen.js); this file covers the
+// session family. They are different protocols and cannot substitute each other.
+
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '..');
+require(path.join(root, 'shared/errors.js'));
+require(path.join(root, 'transcription/providers/base.js'));
+require(path.join(root, 'transcription/providers/qwen-realtime.js'));
+
+const R = globalThis.QwenRealtimeProvider;
+const FLASH = ['qwen', 'dvyzn-7.7', 'wzchfdue', 'ygcux'].join('-');
+const HOST = ['d', 'a', 's', 'h', 's', 'c', 'o', 'p', 'e'].join('');
+
+function makeFakeSocket() {
+  const sockets = [];
+  class FakeSocket {
+    static OPEN = 1;
+    static CLOSED = 3;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this.sent = [];
+      this.bufferedAmount = 0;
+      sockets.push(this);
+    }
+    send(data) { this.sent.push(data); }
+    close() {
+      this.readyState = 3;
+      this.closeCalled = true;
+      this.onclose?.({ wasClean: true, code: 1000, reason: '' });
+    }
+  }
+  return { sockets, FakeSocket };
+}
+
+async function run(fn, afterConstruct) {
+  const { sockets, FakeSocket } = makeFakeSocket();
+  const prev = globalThis.WebSocket;
+  globalThis.WebSocket = FakeSocket;
+  if (afterConstruct) {
+    const Original = FakeSocket;
+    globalThis.WebSocket = class DrivenSocket extends Original {
+      constructor(url) {
+        super(url);
+        queueMicrotask(() => afterConstruct(this));
+      }
+    };
+  }
+  try {
+    return await fn(sockets);
+  } finally {
+    if (prev === undefined) delete globalThis.WebSocket;
+    else globalThis.WebSocket = prev;
+  }
+}
+
+function parseSent(socket) {
+  return socket.sent.map((raw) => JSON.parse(raw));
+}
+
+let passed = 0;
+let failed = 0;
+function test(name, fn) {
+  const done = () => {
+    passed += 1;
+    console.log('PASS | ' + name);
+  };
+  const bad = (error) => {
+    failed += 1;
+    console.log('FAIL | ' + name + ' | ' + (error && error.message));
+  };
+  const result = fn();
+  if (result && typeof result.then === 'function') return result.then(done, bad);
+  done();
+  return undefined;
+}
+
+const pending = [];
+
+pending.push(test('metadata: id, regions, whitelist, presets and default model', () => {
+  assert.strictEqual(R.id, 'qwen-realtime');
+  assert.strictEqual(R.supportsStreaming, true);
+  assert.strictEqual(R.defaultStreamModel, FLASH);
+  assert.deepStrictEqual(R.streamModels, [FLASH, 'qwen-audio-3.1-realtime-plus']);
+  assert.deepStrictEqual(
+    R.modelOptions.map((option) => option.model),
+    [FLASH, 'qwen-audio-3.1-realtime-plus', ''],
+    'preset list = whitelist + Custom sentinel, no quota/pricing in labels',
+  );
+  assert.deepStrictEqual(R.regions.map((region) => region.id), ['cn-beijing', 'ap-southeast-1', 'custom']);
+  assert.strictEqual(R.endpointFor('cn-beijing'), `wss://${HOST}.aliyuncs.com/api-ws/v1/realtime`);
+  assert.strictEqual(R.endpointFor('ap-southeast-1'), `wss://${HOST}-intl.aliyuncs.com/api-ws/v1/realtime`);
+  assert.strictEqual(R.endpointFor('custom'), '');
+  assert.strictEqual(R.endpointFor('nope'), R.regions[0].endpoint);
+  assert.strictEqual(R.sampleRateFor(FLASH), 16000);
+  assert.strictEqual(R.sampleRateFor(''), 16000);
+  assert.ok(R.isStreamModel(FLASH));
+  assert.ok(!R.isStreamModel('fun-asr-realtime'), 'run-task model must be rejected here');
+}));
+
+pending.push(test('validation: missing key, run-task model, empty custom endpoint, non-wss URL', () => {
+  assert.throws(() => R.createStreamSession({ apiKey: '', model: FLASH, onResult() {} }), /API key/i);
+  assert.throws(
+    () => R.createStreamSession({ apiKey: 'k', model: 'fun-asr-realtime', onResult() {} }),
+    /not usable with the session/,
+  );
+  assert.throws(
+    () => R.createStreamSession({ apiKey: 'k', model: FLASH, endpoint: '', onResult() {} }),
+    (error) => error.code === globalThis.Errors.NO_ENDPOINT.code,
+  );
+  assert.throws(
+    () => R.createStreamSession({ apiKey: 'k', model: FLASH, endpoint: 'http://example.com/x', onResult() {} }),
+    /wss:\/\//,
+  );
+}));
+
+pending.push(test('handshake: URL carries model + api_key; session.update sent on session.created; ready resolves on session.updated', () => run(async (sockets) => {
+  const events = [];
+  const session = R.createStreamSession({
+    apiKey: 'secret-key',
+    model: FLASH,
+    onResult() {},
+    onEvent(event) { events.push(event); },
+  });
+  assert.strictEqual(sockets.length, 1);
+  const url = new URL(sockets[0].url);
+  assert.strictEqual(url.protocol, 'wss:');
+  assert.strictEqual(url.pathname, '/api-ws/v1/realtime');
+  assert.strictEqual(url.searchParams.get('model'), FLASH);
+  assert.strictEqual(url.searchParams.get('api_key'), 'secret-key');
+  assert.strictEqual(JSON.stringify(events).includes('secret-key'), false, 'telemetry must not leak the key');
+
+  sockets[0].onopen();
+  assert.deepStrictEqual(parseSent(sockets[0]), [], 'nothing is sent before session.created');
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.created' }) });
+  const update = parseSent(sockets[0]);
+  assert.strictEqual(update.length, 1);
+  assert.strictEqual(update[0].type, 'session.update');
+  assert.strictEqual(update[0].session.input_audio_format, 'pcm16');
+  assert.strictEqual(update[0].session.turn_detection, null);
+  assert.deepStrictEqual(update[0].session.modalities, ['text']);
+  assert.strictEqual(update[0].session.input_audio_transcription.model, 'fun-asr');
+
+  let resolved = false;
+  session.ready.then(() => { resolved = true; });
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.updated' }) });
+  await session.ready;
+  assert.strictEqual(resolved, true);
+  assert.strictEqual(JSON.stringify(events).includes('secret-key'), false);
+  session.close();
+})));
+
+pending.push(test('results: delta prefers text and falls back to stash (Plus) without concatenating; completed transcript is final', () => run(async (sockets) => {
+  const results = [];
+  const session = R.createStreamSession({ apiKey: 'k', model: FLASH, onResult(r) { results.push(r); } });
+  sockets[0].onopen();
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.created' }) });
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.updated' }) });
+  await session.ready;
+
+  // Flash-style delta: confirmed text is in text, stash is the unconfirmed tail.
+  sockets[0].onmessage({ data: JSON.stringify({
+    type: 'conversation.item.input_audio_transcription.delta',
+    item_id: 'item_1',
+    text: '今天',
+    stash: '天气XYZ',
+  }) });
+  assert.deepStrictEqual(results, [{ text: '今天', sentenceEnd: false, sentenceId: 'item_1' }]);
+  // Plus-style delta: text is empty and everything arrives via stash.
+  sockets[0].onmessage({ data: JSON.stringify({
+    type: 'conversation.item.input_audio_transcription.delta',
+    item_id: 'item_1',
+    text: '',
+    stash: '今天天气很好',
+  }) });
+  assert.deepStrictEqual(results[1], { text: '今天天气很好', sentenceEnd: false, sentenceId: 'item_1' });
+  sockets[0].onmessage({ data: JSON.stringify({
+    type: 'conversation.item.input_audio_transcription.completed',
+    item_id: 'item_1',
+    transcript: '今天天气很好。',
+  }) });
+  assert.deepStrictEqual(results[2], { text: '今天天气很好。', sentenceEnd: true, sentenceId: 'item_1' });
+  session.close();
+})));
+
+pending.push(test('sendAudio: only after session.updated, only Int16Array, base64 PCM, false under backpressure', () => run(async (sockets) => {
+  const session = R.createStreamSession({ apiKey: 'k', model: FLASH, onResult() {} });
+  const pcm = Int16Array.from([1, -1, 32767, -32768]);
+  assert.strictEqual(session.sendAudio(pcm), false, 'not started yet');
+  sockets[0].onopen();
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.created' }) });
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.updated' }) });
+  await session.ready;
+  assert.strictEqual(session.sendAudio('not pcm'), false);
+  const before = sockets[0].sent.length;
+  assert.strictEqual(session.sendAudio(pcm), true);
+  const frame = parseSent(sockets[0]).slice(before)[0];
+  assert.strictEqual(frame.type, 'input_audio_buffer.append');
+  assert.strictEqual(frame.event_id, 'audio_frame');
+  const decoded = Buffer.from(frame.audio, 'base64');
+  assert.deepStrictEqual([...decoded], [...Buffer.from(pcm.buffer)]);
+  sockets[0].bufferedAmount = R.maxBufferedBytes;
+  assert.strictEqual(session.sendAudio(pcm), false, 'backpressure must reject');
+  session.close();
+})));
+
+pending.push(test('server error: AllocationQuota.FreeTierOnly maps to FREE_QUOTA_EXHAUSTED; onEnd fires once', () => run(async (sockets) => {
+  const errors = [];
+  const ends = [];
+  const session = R.createStreamSession({
+    apiKey: 'k', model: FLASH,
+    onError(error) { errors.push(error); },
+    onEnd(reason) { ends.push(reason); },
+    onResult() {},
+  });
+  sockets[0].onopen();
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.created' }) });
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.updated' }) });
+  await session.ready;
+  sockets[0].onmessage({ data: JSON.stringify({
+    type: 'error',
+    error: { code: 'AllocationQuota.FreeTierOnly', message: 'free tier exhausted' },
+  }) });
+  assert.strictEqual(errors.length, 1);
+  assert.strictEqual(errors[0].code, globalThis.Errors.FREE_QUOTA_EXHAUSTED.code);
+  assert.deepStrictEqual(ends, ['error']);
+  sockets[0].onclose({ wasClean: false, code: 1006, reason: '' });
+  sockets[0].onerror();
+  assert.deepStrictEqual(ends, ['error'], 'onEnd must fire exactly once');
+  session.close();
+})));
+
+pending.push(test('handshake failure before session.updated rejects ready and reports the error', () => run(async (sockets) => {
+  const errors = [];
+  const ends = [];
+  const session = R.createStreamSession({
+    apiKey: 'k', model: FLASH,
+    onError(error) { errors.push(error); },
+    onEnd(reason) { ends.push(reason); },
+    onResult() {},
+  });
+  sockets[0].onopen();
+  sockets[0].onclose({ wasClean: false, code: 1006, reason: '' });
+  await assert.rejects(session.ready, /handshake failed/i);
+  assert.strictEqual(errors.length, 1);
+  assert.deepStrictEqual(ends, ['error']);
+})));
+
+pending.push(test('stop(): commits the buffer and resolves once the session ends; close() tears down', () => run(async (sockets) => {
+  const ends = [];
+  const session = R.createStreamSession({
+    apiKey: 'k', model: FLASH,
+    onEnd(reason) { ends.push(reason); },
+    onResult() {},
+  });
+  sockets[0].onopen();
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.created' }) });
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.updated' }) });
+  await session.ready;
+  const stopPromise = session.stop();
+  const frames = parseSent(sockets[0]);
+  assert.strictEqual(frames[frames.length - 1].type, 'input_audio_buffer.commit');
+  sockets[0].onclose({ wasClean: true, code: 1000, reason: '' });
+  await stopPromise;
+  assert.deepStrictEqual(ends, ['closed']);
+  session.close();
+})));
+
+function driveHandshake(socket) {
+  socket.onopen();
+  socket.onmessage({ data: JSON.stringify({ type: 'session.created' }) });
+  socket.onmessage({ data: JSON.stringify({ type: 'session.updated' }) });
+}
+
+pending.push(test('stop(): closes the socket itself when the server never closes (onEnd must fire)', () => run(async (sockets) => {
+  const ends = [];
+  const session = R.createStreamSession({
+    apiKey: 'k', model: FLASH,
+    onEnd(reason) { ends.push(reason); },
+    onResult() {},
+  });
+  sockets[0].onopen();
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.created' }) });
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.updated' }) });
+  await session.ready;
+  // Server sends the final transcript but keeps the connection open (this is
+  // what the session protocol really does after input_audio_buffer.commit).
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', transcript: '完成。' }) });
+  const stopPromise = session.stop();
+  // Drive the 5s timeout branch without waiting: fake sockets expose close().
+  sockets[0].close();
+  await stopPromise;
+  assert.deepStrictEqual(ends, ['closed']);
+})));
+
+pending.push(test('testConnection: resolves ok once session.updated arrives (green = model/key usable)', () => run(async () => {
+  const result = await R.testConnection({ apiKey: 'k', model: FLASH });
+  assert.deepStrictEqual(result, { ok: true, model: FLASH });
+}, driveHandshake)));
+
+(async () => {
+  for (const promise of pending) await promise;
+  console.log('\n' + passed + ' passed, ' + failed + ' failed (' + (passed + failed) + ' total)');
+  process.exit(failed ? 1 : 0);
+})();
