@@ -10,7 +10,7 @@
  *
  * Models (session-protocol whitelist, see streamModels): the two versions of the
  * Qwen-Audio-3.1-Realtime family in the Bailian catalogue —
- * qwen-dvyzn-7.7-wzchfdue-ygcux (Realtime Flash) and qwen-audio-3.1-realtime-plus.
+ * qwen-audio-3.1-realtime-flash (Realtime Flash) and qwen-audio-3.1-realtime-plus.
  *
  * Why a separate provider instead of a QwenProvider whitelist entry: the
  * run-task payload cannot address session-protocol models (the server answers
@@ -37,14 +37,14 @@ class QwenRealtimeProvider extends BaseProvider {
   ];
 
   static streamModels = [
-    'qwen-dvyzn-7.7-wzchfdue-ygcux',
+    'qwen-audio-3.1-realtime-flash',
     'qwen-audio-3.1-realtime-plus',
   ];
 
-  static defaultStreamModel = 'qwen-dvyzn-7.7-wzchfdue-ygcux';
+  static defaultStreamModel = 'qwen-audio-3.1-realtime-flash';
 
   static modelOptions = [
-    { model: 'qwen-dvyzn-7.7-wzchfdue-ygcux', label: 'Qwen-Audio 3.1 Realtime Flash (16k)' },
+    { model: 'qwen-audio-3.1-realtime-flash', label: 'Qwen-Audio 3.1 Realtime Flash (16k)' },
     { model: 'qwen-audio-3.1-realtime-plus', label: 'Qwen-Audio 3.1 Realtime Plus (16k)' },
     { model: '', label: 'Custom\u2026' },
   ];
