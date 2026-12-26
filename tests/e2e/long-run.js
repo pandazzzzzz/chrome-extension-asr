@@ -25,7 +25,7 @@ async function main() {
   try {
     ({ browser, userDataDir } = await H.launchExtension(executablePath));
     const { extensionId } = await H.waitForExtension(browser);
-    const targetPage = await H.openDiagnosticPage(browser, PORT);
+    const targetPage = await H.openDiagnosticPage(browser, PORT, server);
     await targetPage.bringToFront();
     await runLongRunSuite({
       browser,

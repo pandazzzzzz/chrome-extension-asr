@@ -288,6 +288,41 @@ function req(port, urlPath, headers = {}, method = 'GET') {
     }
   });
 
+  // --- 8. 端口冲突的就绪信号：无论哪个地址族被占，都不得先报就绪再退出 ---
+  // 回环有两个地址族（127.0.0.1 与 ::1），冲突可能只落在其中一个上。
+  // 消费方（smoke-run.js / e2e/helpers.js）以 [ready] 为就绪信号：只要打印过
+  // [ready]，就必须真的有服务在监听，否则 CI 会去连一个已经退出的进程。
+  await t('::1 被占而 127.0.0.1 空闲 → 不打印 [ready]，退出码 1', async () => {
+    const busyPort = await findFreePort();
+    const blocker = net.createServer();
+    await new Promise((resolve, reject) => {
+      blocker.on('error', (e) => (e.code === 'EADDRNOTAVAIL' ? resolve(e.code) : reject(e)));
+      blocker.listen(busyPort, '::1', () => resolve(null));
+    });
+    const skipped = blocker.listening === false;
+    if (!skipped) {
+      try {
+        const child = spawn(process.execPath, [SERVER, String(busyPort)], {
+          cwd: ROOT,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (b) => { stdout += String(b); });
+        child.stderr.on('data', (b) => { stderr += String(b); });
+        const code = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => { child.kill(); reject(new Error('未在 10s 内退出')); }, 10000);
+          child.on('exit', (c) => { clearTimeout(timer); resolve(c); });
+        });
+        assert.strictEqual(code, 1, `退出码应为 1（实际 ${code}）`);
+        assert.ok(!stdout.includes('[ready]'), '地址族冲突时不应打印 [ready]；stdout=' + stdout.slice(0, 200));
+        assert.match(stderr, /EADDRINUSE|已被占用/, 'stderr 未说明端口占用');
+      } finally {
+        await new Promise((resolve) => blocker.close(resolve));
+      }
+    }
+  });
+
 
   console.log('\n' + (fail === 0 ? 'ALL PASS' : fail + ' FAIL') + ` (${pass}/${pass + fail})`);
   process.exit(fail === 0 ? 0 : 1);

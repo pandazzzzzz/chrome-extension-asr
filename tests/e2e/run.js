@@ -972,7 +972,7 @@ async function main() {
   const server = await H.startServer(PORT);
   try {
     await withExtensionBrowser(executablePath, { fakeMedia: true }, async ({ browser, extension, extensionId }) => {
-      const targetPage = await H.openDiagnosticPage(browser, PORT);
+      const targetPage = await H.openDiagnosticPage(browser, PORT, server);
       await targetPage.bringToFront();
 
       // The telemetry chain (content bridge -> background relay -> panel) is the
@@ -1060,7 +1060,7 @@ async function main() {
     // exposing a usable track to createMediaStreamSource().
     if (process.env.ASR_TEST_API_KEY) {
       await withExtensionBrowser(executablePath, { fakeMedia: true }, async ({ browser, extension, extensionId }) => {
-        const targetPage = await H.openDiagnosticPage(browser, PORT);
+        const targetPage = await H.openDiagnosticPage(browser, PORT, server);
         await targetPage.bringToFront();
         // Give the real suite the same activeTab grant as the mock suites;
         // subtitle injection and Fill into page require it.
@@ -1078,7 +1078,7 @@ async function main() {
     const downloadDir = H.tempDir('chrome-asr-e2e-download-');
     try {
       await withExtensionBrowser(executablePath, { fakeMedia: false }, async ({ browser, extension, extensionId }) => {
-        const targetPage = await H.openDiagnosticPage(browser, PORT);
+        const targetPage = await H.openDiagnosticPage(browser, PORT, server);
         await targetPage.bringToFront();
         await H.sleep(600);
         await runRecordTabSuite({ browser, extension, extensionId, targetPage, downloadDir });
