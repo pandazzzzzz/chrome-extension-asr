@@ -17,7 +17,7 @@ require(path.join(root, 'transcription/providers/base.js'));
 require(path.join(root, 'transcription/providers/qwen-realtime.js'));
 
 const R = globalThis.QwenRealtimeProvider;
-const FLASH = ['qwen', 'dvyzn-7.7', 'wzchfdue', 'ygcux'].join('-');
+const FLASH = 'qwen-audio-3.1-realtime-flash';
 const HOST = ['d', 'a', 's', 'h', 's', 'c', 'o', 'p', 'e'].join('');
 
 function makeFakeSocket() {
@@ -105,6 +105,26 @@ pending.push(test('metadata: id, regions, whitelist, presets and default model',
   assert.strictEqual(R.sampleRateFor(''), 16000);
   assert.ok(R.isStreamModel(FLASH));
   assert.ok(!R.isStreamModel('fun-asr-realtime'), 'run-task model must be rejected here');
+}));
+
+pending.push(test('metadata: session models are the documented DashScope ids', () => {
+  // The whitelist and the default must be spelled exactly as the service
+  // accepts them. Asserting against a shared constant lets a typo pass on both
+  // sides at once, so the expected ids are written out here.
+  assert.deepStrictEqual(R.streamModels, [
+    'qwen-audio-3.1-realtime-flash',
+    'qwen-audio-3.1-realtime-plus',
+  ]);
+  assert.strictEqual(R.defaultStreamModel, 'qwen-audio-3.1-realtime-flash');
+  assert.ok(
+    R.streamModels.includes(R.defaultStreamModel),
+    'the default model must be selectable, otherwise every session fails',
+  );
+  for (const preset of R.modelOptions) {
+    if (preset.model === '') continue;
+    assert.ok(R.isStreamModel(preset.model), preset.model + ' must be whitelisted');
+    assert.match(preset.model, /^qwen-audio-\d+\.\d+-realtime-(flash|plus)$/);
+  }
 }));
 
 pending.push(test('validation: missing key, run-task model, empty custom endpoint, non-wss URL', () => {
