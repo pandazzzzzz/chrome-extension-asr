@@ -22,6 +22,23 @@
  * behaviour and may stop working; the workspace-specific domain
  * ({WorkspaceId}.cn-beijing.maas.aliyuncs.com) already rejects it, so the
  * preset regions only offer the public domains (use Custom for anything else).
+ *
+ * Turn detection: the session runs in **server_vad** mode. The service splits
+ * utterances itself and streams transcription deltas from the first syllable
+ * of speech, which is what dictation and subtitles need. Push-to-talk
+ * (`turn_detection: null`) is the alternative, but it makes the client
+ * responsible for committing the buffer; since this provider only committed
+ * when the user pressed Stop, the service rejected any utterance longer than
+ * 30 s with "Input audio buffer exceeded maximum duration". In server_vad
+ * mode `input_audio_buffer.commit` is ignored, so the client cannot force the
+ * tail of an utterance out. stop() therefore appends a short run of silence
+ * — the service commits an utterance only after it has seen
+ * silence_duration_ms of trailing silence, and the microphone is already
+ * closed by then — and waits for the final transcript to arrive.
+ *
+ * The service also answers every utterance with a reply of its own, and the
+ * final transcript is delivered only after that reply is done. `modalities`
+ * is ["text"], so nothing is synthesised, but the reply is still generated.
  */
 
 class QwenRealtimeProvider extends BaseProvider {
@@ -51,6 +68,13 @@ class QwenRealtimeProvider extends BaseProvider {
 
   // Every session-protocol model accepts 16 kHz PCM; no per-model exceptions.
   static sampleRates = {};
+
+  // Stop budget. The microphone is closed before stop() runs, so the client
+  // has to supply the trailing silence the service's VAD needs before it
+  // commits the last utterance.
+  static silenceTailMs = 1200;   // > silence_duration_ms of the session
+  static stopTimeoutMs = 4000;   // hard budget for the final transcript
+  static stopIdleGraceMs = 900;  // quiet time that proves nothing is pending
 
   static getDefaultStreamEndpoint() {
     return 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime';
@@ -108,6 +132,19 @@ class QwenRealtimeProvider extends BaseProvider {
     let resolveReady;
     let rejectReady;
     let resolveFinished;
+
+    // Stop bookkeeping. The service commits an utterance when its VAD sees
+    // silence, and delivers the transcript a moment later (after it answered
+    // the utterance with a reply of its own). These two counters let stop()
+    // tell "nothing is outstanding" from "the last transcript is still on its
+    // way", so it neither waits 4 s for nothing nor closes before the final
+    // sentence is complete.
+    let pendingFinals = 0;   // committed utterances whose transcript is missing
+    let speechSeen = false;  // the service reported speech for the open episode
+    let lastEventAt = Date.now();
+    let stopPromise = null;
+
+    const sampleRate = this.sampleRateFor(streamModel) || this.defaultSampleRate;
 
     const ready = new Promise((resolve, reject) => {
       resolveReady = resolve;
@@ -170,6 +207,7 @@ class QwenRealtimeProvider extends BaseProvider {
       } catch {
         return;
       }
+      lastEventAt = Date.now();
       const type = message?.type || '';
       switch (type) {
         case 'session.created':
@@ -179,7 +217,16 @@ class QwenRealtimeProvider extends BaseProvider {
             session: {
               modalities: ['text'],
               input_audio_format: 'pcm16',
-              turn_detection: null,
+              // server_vad: the service detects speech start and end, commits
+              // the buffer itself and streams transcription deltas while the
+              // user is still talking. The values are the ones the service
+              // documents for this mode; they match the run-task provider,
+              // which relies on the same 800 ms silence to end a sentence.
+              turn_detection: {
+                type: 'server_vad',
+                threshold: 0.5,
+                silence_duration_ms: 800,
+              },
               input_audio_transcription: { model: 'fun-asr' },
             },
           }));
@@ -200,15 +247,27 @@ class QwenRealtimeProvider extends BaseProvider {
           onResult?.({ text, sentenceEnd: false, sentenceId: message?.item_id || null });
           break;
         }
+        case 'input_audio_buffer.speech_started':
+          // The service has opened an utterance. It commits on the silence
+          // that follows and delivers the transcript a moment later.
+          speechSeen = true;
+          break;
+        case 'input_audio_buffer.committed':
+          pendingFinals += 1;
+          speechSeen = false;
+          break;
         case 'conversation.item.input_audio_transcription.completed': {
           const text = (message?.transcript || '').trim();
           if (!text) return;
           track('result', { sentenceEnd: true, len: text.length });
           onResult?.({ text, sentenceEnd: true, sentenceId: message?.item_id || null });
-          // After a commit the completed event is the final answer. Ending here
-          // (instead of waiting for the socket to close, which the session
-          // protocol never does) keeps stop() from sitting on its 5s fallback.
-          if (stopRequested) {
+          if (pendingFinals > 0) pendingFinals -= 1;
+          // A completed event is the final answer of one utterance. Once every
+          // committed utterance has reported back and no episode is open there
+          // is nothing left to say; ending here (instead of waiting for the
+          // socket to close, which the session protocol never does) keeps
+          // stop() from sitting on its timeout.
+          if (stopRequested && stopSatisfied()) {
             finishRequestedClose();
             safeClose();
           }
@@ -277,6 +336,77 @@ class QwenRealtimeProvider extends BaseProvider {
       }
     }
 
+    // True when the service has nothing left to deliver: every committed
+    // utterance reported its transcript and no speech episode is open.
+    function stopSatisfied() {
+      return pendingFinals === 0 && !speechSeen;
+    }
+
+    // The microphone is closed before stop() runs, so the trailing silence the
+    // service needs before it commits the last utterance has to come from
+    // here. Without it the last words never reach a transcript.
+    function appendSilenceTail() {
+      const frameSamples = Math.max(1, Math.round((sampleRate / 1000) * 20));
+      const frames = Math.max(
+        1,
+        Math.ceil(((QwenRealtimeProvider.silenceTailMs / 1000) * sampleRate) / frameSamples),
+      );
+      const silent = new Int16Array(frameSamples);
+      for (let i = 0; i < frames; i++) {
+        const buffered = Number(socket.bufferedAmount) || 0;
+        if (maxBufferedBytes > 0 && buffered + silent.byteLength > maxBufferedBytes) break;
+        socket.send(JSON.stringify({
+          event_id: 'silence_frame',
+          type: 'input_audio_buffer.append',
+          audio: arrayBufferToBase64(silent),
+        }));
+      }
+      track('silence-tail-sent', { frames, sampleRate, frameSamples });
+    }
+
+    async function stopSession() {
+      stopRequested = true;
+      if (started && socket.readyState === WebSocket.OPEN) {
+        // server_vad ignores input_audio_buffer.commit, so the trailing
+        // silence is the only way to make the service commit the last
+        // utterance and hand back its final transcript.
+        appendSilenceTail();
+      } else {
+        safeClose();
+      }
+      track('stop-sent', { started, socketState: socket.readyState, pendingFinals, speechSeen });
+      let idleTimer = null;
+      let hardTimer = null;
+      const winner = await Promise.race([
+        finished.then(() => 'finished'),
+        // Nothing outstanding and the service has gone quiet: the session
+        // had nothing to finalise, so there is no reason to wait.
+        new Promise((resolve) => {
+          const poll = () => {
+            const quiet = Date.now() - lastEventAt >= QwenRealtimeProvider.stopIdleGraceMs;
+            if (stopSatisfied() && quiet) {
+              resolve('idle');
+              return;
+            }
+            idleTimer = setTimeout(poll, 150);
+          };
+          idleTimer = setTimeout(poll, 150);
+        }),
+        new Promise((resolve) => {
+          hardTimer = setTimeout(() => resolve('timeout'), QwenRealtimeProvider.stopTimeoutMs);
+        }),
+      ]);
+      clearTimeout(idleTimer);
+      clearTimeout(hardTimer);
+      track('stop-done', { winner });
+      // The session protocol does not close the socket by itself (unlike
+      // run-task's task-finished), so a session that ends without a final
+      // transcript would otherwise leave onEnd unset and the offscreen
+      // teardown waiting forever. Close explicitly: onclose runs
+      // finishRequestedClose() and emits onEnd.
+      if (!finishedSettled) safeClose();
+    }
+
     return {
       ready,
       sendAudio(int16Data) {
@@ -300,24 +430,10 @@ class QwenRealtimeProvider extends BaseProvider {
       },
       async stop() {
         if (finishedSettled) return;
-        stopRequested = true;
-        if (started && socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ event_id: 'commit', type: 'input_audio_buffer.commit' }));
-        } else {
-          socket.close();
-        }
-        track('stop-sent', { started, socketState: socket.readyState });
-        let timer = null;
-        const winner = await Promise.race([
-          finished.then(() => { if (timer) clearTimeout(timer); return 'finished'; }),
-          new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), 5000); }),
-        ]);
-        track('stop-done', { winner });
-        // The session protocol does not close the socket by itself after a commit
-        // (unlike run-task's task-finished), so a completed transcription would
-        // otherwise leave onEnd unset and the offscreen teardown waiting forever.
-        // Close explicitly: onclose runs finishRequestedClose() and emits onEnd.
-        if (winner === 'timeout' && !finishedSettled) safeClose();
+        // Idempotent: a second stop must not append a second silence tail
+        // nor wait a second time.
+        if (!stopPromise) stopPromise = stopSession();
+        return stopPromise;
       },
       close() {
         track('ws-close-requested', { finishedSettled, socketState: socket.readyState });
