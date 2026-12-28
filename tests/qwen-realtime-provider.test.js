@@ -166,7 +166,15 @@ pending.push(test('handshake: URL carries model + api_key; session.update sent o
   assert.strictEqual(update.length, 1);
   assert.strictEqual(update[0].type, 'session.update');
   assert.strictEqual(update[0].session.input_audio_format, 'pcm16');
-  assert.strictEqual(update[0].session.turn_detection, null);
+  // server_vad is the service's default and the reason the session survives
+  // long utterances. Push-to-talk (turn_detection: null) makes the client
+  // responsible for every commit, and a client that only commits on Stop
+  // trips the service's 30s limit on the input buffer.
+  assert.deepStrictEqual(update[0].session.turn_detection, {
+    type: 'server_vad',
+    threshold: 0.5,
+    silence_duration_ms: 800,
+  });
   assert.deepStrictEqual(update[0].session.modalities, ['text']);
   assert.strictEqual(update[0].session.input_audio_transcription.model, 'fun-asr');
 
@@ -275,20 +283,30 @@ pending.push(test('handshake failure before session.updated rejects ready and re
   assert.deepStrictEqual(ends, ['error']);
 })));
 
-pending.push(test('stop(): commits the buffer and resolves once the session ends; close() tears down', () => run(async (sockets) => {
+pending.push(test('stop(): flushes the tail with silence instead of a commit, then resolves once the session ends', () => run(async (sockets) => {
   const ends = [];
   const session = R.createStreamSession({
     apiKey: 'k', model: FLASH,
     onEnd(reason) { ends.push(reason); },
     onResult() {},
   });
-  sockets[0].onopen();
-  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.created' }) });
-  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.updated' }) });
+  driveHandshake(sockets[0]);
   await session.ready;
   const stopPromise = session.stop();
   const frames = parseSent(sockets[0]);
-  assert.strictEqual(frames[frames.length - 1].type, 'input_audio_buffer.commit');
+  assert.ok(
+    frames.every((frame) => frame.type !== 'input_audio_buffer.commit'),
+    'server_vad ignores input_audio_buffer.commit',
+  );
+  const tail = frames.filter((frame) => frame.event_id === 'silence_frame');
+  assert.ok(tail.length > 0, 'stop must append the silence the VAD needs to commit');
+  for (const frame of tail) {
+    assert.strictEqual(frame.type, 'input_audio_buffer.append');
+    assert.deepStrictEqual([...Buffer.from(frame.audio, 'base64')], new Array(640).fill(0));
+  }
+  // The tail has to outlast the silence the session asks the service for,
+  // otherwise the last utterance is never committed.
+  assert.ok(tail.length * 320 >= R.silenceTailMs * 16, 'the tail must cover silence_duration_ms');
   sockets[0].onclose({ wasClean: true, code: 1000, reason: '' });
   await stopPromise;
   assert.deepStrictEqual(ends, ['closed']);
@@ -301,25 +319,128 @@ function driveHandshake(socket) {
   socket.onmessage({ data: JSON.stringify({ type: 'session.updated' }) });
 }
 
-pending.push(test('stop(): closes the socket itself when the server never closes (onEnd must fire)', () => run(async (sockets) => {
+pending.push(test('stop(): waits for the transcript of the open utterance before it closes', () => run(async (sockets) => {
+  const results = [];
+  const ends = [];
+  const session = R.createStreamSession({
+    apiKey: 'k', model: FLASH,
+    onEnd(reason) { ends.push(reason); },
+    onResult(result) { results.push(result); },
+  });
+  driveHandshake(sockets[0]);
+  await session.ready;
+  // The user is still talking: the service has opened an utterance but has not
+  // committed it yet, so its transcript is still to come.
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.speech_started' }) });
+  const stopPromise = session.stop();
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.committed' }) });
+  sockets[0].onmessage({
+    data: JSON.stringify({
+      type: 'conversation.item.input_audio_transcription.completed',
+      item_id: 'item_1',
+      transcript: '今天天气很好。',
+    }),
+  });
+  await stopPromise;
+  assert.deepStrictEqual(
+    results.at(-1),
+    { text: '今天天气很好。', sentenceEnd: true, sentenceId: 'item_1' },
+    'the final transcript must survive the stop',
+  );
+  assert.deepStrictEqual(ends, ['closed']);
+  assert.strictEqual(sockets[0].closeCalled, true, 'stop must close the socket');
+})));
+
+pending.push(test('stop(): returns without waiting when the service has nothing outstanding', () => run(async (sockets) => {
   const ends = [];
   const session = R.createStreamSession({
     apiKey: 'k', model: FLASH,
     onEnd(reason) { ends.push(reason); },
     onResult() {},
   });
-  sockets[0].onopen();
-  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.created' }) });
-  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.updated' }) });
+  driveHandshake(sockets[0]);
   await session.ready;
-  // Server sends the final transcript but keeps the connection open (this is
-  // what the session protocol really does after input_audio_buffer.commit).
-  sockets[0].onmessage({ data: JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', transcript: '完成。' }) });
+  // The user never spoke: nothing was committed, so no transcript is missing
+  // and the stop must not sit on its timeout.
   const stopPromise = session.stop();
-  // Drive the 5s timeout branch without waiting: fake sockets expose close().
-  sockets[0].close();
+  const started = Date.now();
   await stopPromise;
+  assert.ok(Date.now() - started < R.stopTimeoutMs, 'stop must not wait for the timeout');
+  assert.strictEqual(sockets[0].closeCalled, true, 'stop must close the socket');
   assert.deepStrictEqual(ends, ['closed']);
+})));
+
+pending.push(test('stop(): is idempotent — a second stop does not flush the tail twice', () => run(async (sockets) => {
+  const session = R.createStreamSession({ apiKey: 'k', model: FLASH, onResult() {}, onEnd() {} });
+  driveHandshake(sockets[0]);
+  await session.ready;
+  const first = session.stop();
+  const tailAfterFirst = parseSent(sockets[0]).filter((f) => f.event_id === 'silence_frame').length;
+  const second = session.stop();
+  const tailAfterSecond = parseSent(sockets[0]).filter((f) => f.event_id === 'silence_frame').length;
+  assert.ok(tailAfterFirst > 0, 'the first stop must flush the tail');
+  assert.strictEqual(tailAfterSecond, tailAfterFirst, 'a second stop must not flush again');
+  sockets[0].close();
+  await Promise.all([first, second]);
+})));
+
+pending.push(test('a session longer than 30 s keeps transcribing: the service, not the client, ends the turn', () => run(async (sockets) => {
+  const results = [];
+  const errors = [];
+  const ends = [];
+  const session = R.createStreamSession({
+    apiKey: 'k', model: FLASH,
+    onResult(result) { results.push(result); },
+    onError(error) { errors.push(error); },
+    onEnd(reason) { ends.push(reason); },
+  });
+  driveHandshake(sockets[0]);
+  await session.ready;
+
+  // The fake service behaves like the real one: in push-to-talk mode it only
+  // clears the buffer when the client commits, and it refuses a buffer that
+  // grows past 30 s. In server_vad mode it ends the turn on its own.
+  const update = parseSent(sockets[0])[0];
+  const serverVad = update.session.turn_detection?.type === 'server_vad';
+  const frameSamples = 320;              // 20 ms at 16 kHz
+  let buffered = 0;                      // seconds the service is holding
+  let committed = 0;
+  for (let i = 0; i < 1600; i++) {       // 32 s of audio
+    session.sendAudio(new Int16Array(frameSamples));
+    buffered += frameSamples / 16000;
+    if (serverVad && buffered - committed >= 2) {
+      committed = buffered;
+      sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.committed' }) });
+      sockets[0].onmessage({
+        data: JSON.stringify({
+          type: 'conversation.item.input_audio_transcription.completed',
+          transcript: `第 ${committed} 秒。`,
+        }),
+      });
+      continue;
+    }
+    if (!serverVad && buffered - committed >= 30) {
+      sockets[0].onmessage({
+        data: JSON.stringify({
+          type: 'error',
+          error: {
+            code: 'InvalidRequest',
+            message: 'Input audio buffer exceeded maximum duration (30s). Please commit or clear the buffer.',
+          },
+        }),
+      });
+      break;
+    }
+  }
+  assert.ok(buffered > 30, 'the session must run past the 30 s mark');
+  assert.deepStrictEqual(errors, [], 'the 30 s buffer error must not happen');
+  assert.ok(results.length >= 10, 'the session must keep transcribing');
+  assert.ok(
+    !parseSent(sockets[0]).some((frame) => frame.type === 'input_audio_buffer.commit'),
+    'the client must not own the turn',
+  );
+  assert.deepStrictEqual(ends, [], 'the session must stay open');
+  session.close();
 })));
 
 pending.push(test('testConnection: resolves ok once session.updated arrives (green = model/key usable)', () => run(async () => {
