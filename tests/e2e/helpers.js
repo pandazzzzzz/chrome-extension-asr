@@ -61,6 +61,8 @@ async function startServer(port) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
+  let stopping = false;
+  let postReadyExit = null;
   child.stdout.on('data', (chunk) => { output += String(chunk); });
   child.stderr.on('data', (chunk) => { output += String(chunk); });
   await new Promise((resolve, reject) => {
@@ -81,9 +83,21 @@ async function startServer(port) {
       reject(new Error(`diagnostic server exited early (${code}): ${output}`));
     });
   });
+  // Readiness resolved the promise above, so this handler is the only thing
+  // left that can observe the server dying mid-run. stop() sets `stopping`
+  // first, so an intentional shutdown is not reported as a failure.
+  child.once('exit', (code) => {
+    if (stopping) return;
+    postReadyExit = new Error(`diagnostic server stopped mid-run (exit ${code}): ${output.slice(-400)}`);
+  });
   return {
     child,
+    get postReadyExit() { return postReadyExit; },
+    assertAlive() {
+      if (postReadyExit) throw postReadyExit;
+    },
     stop() {
+      stopping = true;
       if (!child.killed) child.kill();
     },
   };
@@ -234,7 +248,10 @@ async function openPopup(browser, extensionId) {
   return page;
 }
 
-async function openDiagnosticPage(browser, port) {
+async function openDiagnosticPage(browser, port, server) {
+  // A server that died after signalling readiness must fail the run here, with
+  // its own output, instead of surfacing as a bare navigation timeout.
+  if (server) server.assertAlive();
   const page = hookPage(await browser.newPage());
   await page.goto(`http://127.0.0.1:${port}/tests/stream-debug.html`, {
     waitUntil: 'load',

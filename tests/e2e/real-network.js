@@ -31,7 +31,7 @@ async function main() {
   try {
     ({ browser, userDataDir } = await H.launchExtension(executablePath, { fakeMedia: true }));
     const { extension, extensionId } = await H.waitForExtension(browser);
-    const targetPage = await H.openDiagnosticPage(browser, PORT);
+    const targetPage = await H.openDiagnosticPage(browser, PORT, server);
     await targetPage.bringToFront();
     await targetPage.triggerExtensionAction(extension);
     await H.sleep(400);

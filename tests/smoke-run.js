@@ -63,17 +63,24 @@ function waitReady(server) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('serve-debug.js did not signal readiness')), 10000);
     let buf = '';
+    let stderr = '';
     server.stdout.on('data', (d) => {
       buf += d.toString();
       // serve-debug 的就绪行带机器可读 [ready] 标记 —— 不依赖中文文案，
       // 改日志措辞不会悄悄弄断 CI。
       if (buf.includes('[ready]')) {
         clearTimeout(timer);
-        resolve();
+        // From here on an exit is never expected. Resolving is done, so a later
+        // reject would be swallowed; report it through the returned handler.
+        resolve(() => {
+          const detail = (stderr || buf).trim().slice(-400);
+          return new Error('serve-debug.js stopped after it signalled readiness. ' + detail);
+        });
       }
     });
     server.stderr.on('data', (d) => {
       const s = d.toString();
+      stderr += s;
       if (s.includes('已占用') || s.includes('EADDRINUSE')) {
         clearTimeout(timer);
         reject(new Error(
@@ -84,7 +91,6 @@ function waitReady(server) {
       }
     });
     server.on('exit', (code) => {
-      clearTimeout(timer);
       reject(new Error(`serve-debug.js exited early (${code}): ${buf}`));
     });
   });
@@ -258,12 +264,21 @@ async function probeOpfsHandoff(browser, port) {
     env: { ...process.env, SERVE_EXTRA_FILES: extra },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const shutdown = () => server.kill();
+  let stopping = false;
+  const shutdown = () => {
+    stopping = true;
+    server.kill();
+  };
   process.on('exit', shutdown);
   process.on('SIGINT', () => { shutdown(); process.exit(130); });
   process.on('SIGTERM', () => { shutdown(); process.exit(143); });
 
-  await waitReady(server);
+  const describePostReadyExit = await waitReady(server);
+  server.once('exit', (code) => {
+    if (stopping) return;
+    console.error(`✗ ${describePostReadyExit().message} (exit ${code})`);
+    process.exit(1);
+  });
 
   const executablePath = findChrome();
   if (!executablePath) {

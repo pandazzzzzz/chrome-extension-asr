@@ -164,7 +164,44 @@ const handleRequest = (req, res) => {
 // 每个回环必须用**独立的 server 实例**：对同一个 server 连调两次 listen() 时，
 // Node 让后一次接管，前一次静默失效（实测 address() 只剩 '::1'，127.0.0.1 直接
 // ECONNREFUSED），而 bridge 的白名单同时接受 127.0.0.1 与 localhost。
+//
+// 就绪信号必须等**所有**地址族都有定论后再发。此前每个 server 一监听成功就
+// 打印 [ready]：若另一个地址族随后报 EADDRINUSE，进程会先报就绪、再以退出码 1
+// 退出。消费方（smoke-run.js / e2e/helpers.js）以 [ready] 为准，它们会继续去连
+// 一个已经退出的进程，并在离故障很远的地方才失败。
+// 现在：任一地址族监听失败 → 立即退出，且从未打印过 [ready]；地址族不可用
+// （EADDRNOTAVAIL）只跳过该族；两族都不可用时明确报错退出，同样不打印 [ready]。
 const LOOPBACKS = ['127.0.0.1', '::1'];
+
+const pendingFamilies = new Set(LOOPBACKS);
+const listeningUrls = [];
+
+/** 所有地址族都有定论后调用一次：有监听中的地址才打印就绪行。 */
+function announceWhenSettled() {
+  if (pendingFamilies.size > 0) return;
+  if (listeningUrls.length === 0) {
+    console.error(`诊断页服务器无法启动：没有可用的回环地址族（${LOOPBACKS.join(', ')}）。`);
+    process.exit(1);
+  }
+  // "ready" 是给 smoke-run.js / e2e/helpers.js 的机器可读标记（ASCII，不受日志
+  // 文案改动影响）；其余输出保持中文给本地开发者读。
+  console.log(`诊断页静态服务器已启动 [ready]： ${listeningUrls[0]}`);
+  for (const url of listeningUrls.slice(1)) console.log(`  另一地址族： ${url}`);
+  console.log('  只托管诊断页与 debug-redact.js；其余路径（含 tests/ 下的本地计划/日志、.env.local、.git/、docs/、temp/）一律 404。');
+}
+
+/** 记录一个地址族的最终结果；每个地址族只会走到这里一次。 */
+function settleFamily(host, server, outcome) {
+  if (!pendingFamilies.delete(host)) return;
+  if (outcome === 'listening') {
+    const shown = host.includes(':') ? `[${host}]` : host;
+    listeningUrls.push(`http://${shown}:${PORT}/tests/stream-debug.html`);
+  } else if (server) {
+    server.close();
+  }
+  announceWhenSettled();
+}
+
 LOOPBACKS.forEach((host) => {
   const server = http.createServer(handleRequest);
   if (LOG_REQUESTS) {
@@ -175,14 +212,20 @@ LOOPBACKS.forEach((host) => {
     });
   }
   server.on('error', (err) => {
+    // 已有定论的地址族不会再被采纳（例如 listen 成功后 socket 迟到的 error）。
+    if (!pendingFamilies.has(host)) return;
     // 某回环族不可用（如系统禁用 IPv6）→ EADDRNOTAVAIL，忽略该族即可。
     if (err.code === 'EADDRNOTAVAIL') {
       console.warn(`跳过 ${host}：本机不支持该地址族（EADDRNOTAVAIL）`);
+      settleFamily(host, null, 'unavailable');
       return;
     }
     // 其余错误必须**明确报错退出**：以前这里直接 `throw err`，而在 'error'
     // 回调里抛出 = 未捕获异常 → 进程崩栈，调用方（本地探针 / 后台任务）只看
     // 到一串栈，容易误判成"服务器已就绪"。
+    //
+    // 退出前绝不打印 [ready]：pendingFamilies 里只要还有未决的族，就绪行就不会
+    // 发出；而本族失败会立即结束进程，监听成功的族随之关闭。
     console.error(`诊断页服务器无法监听 ${host}:${PORT} —— ${err.code || err.message}`);
     if (err.code === 'EADDRINUSE') {
       console.error(`端口 ${PORT} 已被占用：先停掉占用的进程，或用 \`node tests/serve-debug.js <其他端口>\` 另选端口。`);
@@ -191,11 +234,7 @@ LOOPBACKS.forEach((host) => {
     process.exit(1);
   });
   server.listen(PORT, host, () => {
-    const shown = host.includes(':') ? `[${host}]` : host;
-    // "ready" 是给 smoke-run.js 的机器可读标记（ASCII，不受日志文案改动影响）；
-    // 其余输出保持中文给本地开发者读。
-    console.log(`诊断页静态服务器已启动 [ready]： http://${shown}:${PORT}/tests/stream-debug.html`);
-    console.log(`  只托管诊断页与 debug-redact.js；其余路径（含 tests/ 下的本地计划/日志、.env.local、.git/、docs/、temp/）一律 404。`);
+    settleFamily(host, server, 'listening');
   });
 });
-console.log(`（按 Ctrl+C 停止）`);
+console.log('（按 Ctrl+C 停止）');
