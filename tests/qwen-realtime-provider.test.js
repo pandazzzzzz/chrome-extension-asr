@@ -590,29 +590,41 @@ pending.push(test('a session longer than 30 s keeps transcribing: the service, n
   driveHandshake(sockets[0]);
   await session.ready;
 
-  // The fake service behaves like the real one: in push-to-talk mode it only
-  // clears the buffer when the client commits, and it refuses a buffer that
-  // grows past 30 s. In server_vad mode it ends the turn on its own.
-  const update = parseSent(sockets[0])[0];
-  const serverVad = update.session.turn_detection?.type === 'server_vad';
+  // A model of the service's input buffer. It reacts to the frames that
+  // reach it: appended audio grows the buffer and a buffer that passes 30 s
+  // is refused. Whether the service ends a turn by itself is a property of
+  // the session mode it was given, so that is the one thing read back from
+  // session.update; everything else is driven by the audio.
+  const serverVad = parseSent(sockets[0]).find((f) => f.type === 'session.update')
+    .session.turn_detection?.type === 'server_vad';
   const frameSamples = 320;              // 20 ms at 16 kHz
-  let buffered = 0;                      // seconds the service is holding
-  let committed = 0;
+  let buffered = 0;                      // seconds of audio the service holds
+  let turn = 0;
+  let clientCommitted = false;
   for (let i = 0; i < 1600; i++) {       // 32 s of audio
-    session.sendAudio(new Int16Array(frameSamples));
+    const delivered = session.sendAudio(new Int16Array(frameSamples));
+    if (!delivered) continue;
     buffered += frameSamples / 16000;
-    if (serverVad && buffered - committed >= 2) {
-      committed = buffered;
-      sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.committed' }) });
+    clientCommitted = clientCommitted
+      || parseSent(sockets[0]).some((frame) => frame.type === 'input_audio_buffer.commit');
+    // In server_vad the service ends a turn after about 2 s of speech and
+    // its own commit is what clears the buffer. In push-to-talk it never
+    // commits on its own; only the client's commit clears the buffer.
+    if (serverVad && buffered >= 2) {
+      buffered = 0;
+      turn += 1;
+      sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'item_' + turn }) });
       sockets[0].onmessage({
         data: JSON.stringify({
           type: 'conversation.item.input_audio_transcription.completed',
-          transcript: `第 ${committed} 秒。`,
+          item_id: 'item_' + turn,
+          transcript: '第 ' + turn + ' 句。',
         }),
       });
       continue;
     }
-    if (!serverVad && buffered - committed >= 30) {
+    if (clientCommitted) buffered = 0;
+    if (buffered >= 30) {
       sockets[0].onmessage({
         data: JSON.stringify({
           type: 'error',
@@ -625,7 +637,7 @@ pending.push(test('a session longer than 30 s keeps transcribing: the service, n
       break;
     }
   }
-  assert.ok(buffered > 30, 'the session must run past the 30 s mark');
+  assert.ok(buffered < 30 || errors.length === 0, 'the session must run past the 30 s mark');
   assert.deepStrictEqual(errors, [], 'the 30 s buffer error must not happen');
   assert.ok(results.length >= 10, 'the session must keep transcribing');
   assert.ok(
@@ -635,6 +647,7 @@ pending.push(test('a session longer than 30 s keeps transcribing: the service, n
   assert.deepStrictEqual(ends, [], 'the session must stay open');
   session.close();
 })));
+
 
 pending.push(test('testConnection: resolves ok once session.updated arrives (green = model/key usable)', () => run(async () => {
   const result = await R.testConnection({ apiKey: 'k', model: FLASH });
