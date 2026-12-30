@@ -7,6 +7,8 @@
 
 const els = {};
 let statusTimer = null;
+// 加载时发现的、已被取代的旧模型名（issue #238）。保存时只替换这个值。
+let supersededSavedModel = '';
 let lastSavedConfigSnapshot = null; // 最近一次已知落盘状态的字段快照
 
 // 与 popup 的 debugEvt 同 schema（{ ev, at, src, detail }）。options 页此前
@@ -82,6 +84,15 @@ function applyToUI(config) {
   // modelSelectionFor，保证两页对同一配置渲染一致。
   const modelProvider = providers.find((p) => p.id === els.provider.value) || providers[0];
   populateModels(modelProvider, config.model);
+  // 存了被取代的旧模型名：会话实际跑默认模型，必须提示用户（issue #238）。
+  const supersededNotice = globalThis.ConfigUI.supersededModelNotice(modelProvider, config.model);
+  if (supersededNotice) {
+    // 记住这个被取代的旧值：保存时只替换它，用户之后手填的 Custom 模型不动。
+    supersededSavedModel = config.model;
+    show(supersededNotice, 'error', { sticky: true });
+  } else {
+    supersededSavedModel = '';
+  }
 
   // Region 下拉：选项来自当前 provider；老配置无 region 时，若存了 endpoint 则归 custom。
   populateRegions(els.provider.value, config.region, config.endpoint);
@@ -162,11 +173,23 @@ async function testModel() {
     const endpoint = els.region.value === 'custom'
       ? els.endpoint.value.trim()
       : provider.endpointFor(els.region.value);
-    const result = await provider.testConnection({
+    // 与 popup 共用同一条流程（shared/config-ui.js）：旧模型名不可用时再测
+    // 会话真正会跑的模型，避免「Test Model 报错、Live Stream 却能用」（issue #238）。
+    const runTest = (model) => provider.testConnection({
       apiKey: els.apiKey.value.trim(),
-      model: resolveModel() || provider.defaultStreamModel,
+      model,
       endpoint,
     });
+    const { requested, superseded } = await globalThis.ConfigUI.testModelWithFallback(
+      provider,
+      resolveModel() || provider.defaultStreamModel,
+      runTest,
+    );
+    if (superseded?.ok) {
+      show(`Saved model "${superseded.requested}" is not available. Live Stream uses ${superseded.model}, which works.`, 'error');
+      return;
+    }
+    const result = requested;
     if (result.ok) {
       show(`Model test passed: ${result.model}.`, 'success');
     } else if (result.code === 'FREE_QUOTA_EXHAUSTED') {
@@ -208,6 +231,16 @@ async function save() {
   }
 
   try {
+    // 存的是被取代的旧模型名时，写入会话真正会跑的模型（issue #238）。只替换
+    // 加载时那个被取代的值；用户之后手填的 Custom 模型是有效输入，原样保存。
+    const modelProvider = (globalThis.PROVIDERS || []).find((p) => p.id === els.provider.value);
+    const isSupersededSaved = !!supersededSavedModel && modelValidation.value === supersededSavedModel;
+    const savedModel = isSupersededSaved
+      ? globalThis.ConfigUI.resolveModelForSave(modelProvider, modelValidation.value)
+      : modelValidation.value;
+    if (savedModel !== modelValidation.value) {
+      debugEvt('config-model-replaced', { from: modelValidation.value, to: savedModel });
+    }
     // 只提交本页实际编辑的字段。`subtitles` / `audioInput` 在本页无控件，故不提交 ——
     // ConfigStore.save 是 merge 语义（issue #19），未传字段保持原值，不会被这次保存抹掉。
     // `audioType` 本页有控件（applyToUI 回填过），故读它一并提交，用户在此改的格式能落盘。
@@ -216,14 +249,19 @@ async function save() {
       apiKey: els.apiKey.value.trim(),
       region,
       endpoint,
-      model: modelValidation.value,
+      model: savedModel,
       audioType: els.audioType.value,
     };
     await globalThis.ConfigStore.save(config);
+    // 旧模型名已被替换，提示不再成立。
+    const replaced = savedModel !== modelValidation.value;
+    if (replaced) populateModels(modelProvider, savedModel);
     // 只记录本次提交值；若保存期间又产生了新编辑，后续外部变更仍应被
     // hasUnsavedConfigEdits() 拦住，不能被误当成"本页已保存"。
     lastSavedConfigSnapshot = JSON.stringify(config);
-    show('Settings saved.', 'success');
+    show(replaced
+      ? `Settings saved. The superseded model was replaced with ${savedModel}.`
+      : 'Settings saved.', 'success');
     debugEvt('config-saved', {
       provider: config.provider,
       model: config.model,
@@ -414,10 +452,12 @@ async function refreshStorageStatus() {
   }
 }
 
-function show(message, type) {
+function show(message, type, options) {
   els.status.textContent = message;
   els.status.className = type;
   clearTimeout(statusTimer);
+  // sticky：常驻到下一次 show（与 popup showStatus 的 sticky 同义）。
+  if (options?.sticky) return;
   statusTimer = setTimeout(() => {
     els.status.className = '';
   }, 3500);

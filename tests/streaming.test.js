@@ -227,6 +227,39 @@ t('Qwen.createStreamSession: 缺 apiKey 抛 NO_API_KEY', () => {
   assert.throws(() => Q.createStreamSession({ apiKey: '', onResult() {} }),
     (e) => e.code === 'NO_API_KEY');
 });
+
+// issue #238：被取代的旧模型名 → 解析成会话真正会跑的模型。Live Stream、
+// Test Model 与 UI 提示都走这一个方法，三处不会各说各话。
+t('BaseProvider.resolveStreamModel: 白名单内原样使用，不回落', () => {
+  const model = Q.defaultStreamModel;
+  assert.deepStrictEqual(Q.resolveStreamModel(model), { model, requested: model, fellBack: false });
+  // 带快照后缀的白名单成员同样原样使用（与 isStreamModel 的规则一致）
+  const snapshot = `${Q.streamModels[0]}-2026-01-01`;
+  assert.strictEqual(Q.resolveStreamModel(snapshot).fellBack, false);
+});
+t('BaseProvider.resolveStreamModel: 被取代的旧模型名 → 回落默认模型并标记 fellBack', () => {
+  const legacy = 'legacy-superseded-model';
+  const resolved = Q.resolveStreamModel(legacy);
+  assert.strictEqual(resolved.fellBack, true);
+  assert.strictEqual(resolved.model, Q.defaultStreamModel);
+  assert.strictEqual(resolved.requested, legacy);
+});
+t('BaseProvider.resolveStreamModel: 空值不算回落（没有"被取代"的模型）', () => {
+  for (const empty of ['', '   ', undefined, null]) {
+    const resolved = Q.resolveStreamModel(empty);
+    assert.strictEqual(resolved.fellBack, false);
+    assert.strictEqual(resolved.model, Q.defaultStreamModel);
+  }
+});
+t('BaseProvider.resolveStreamModel: 没有默认模型时返回空模型，不编造', () => {
+  const P = class extends globalThis.BaseProvider {
+    static streamModels = ['only-model'];
+    static defaultStreamModel = '';
+  };
+  const resolved = P.resolveStreamModel('not-in-list');
+  assert.strictEqual(resolved.model, '');
+  assert.strictEqual(resolved.fellBack, false, 'no fallback available, so nothing was replaced');
+});
 t('Qwen.testConnection: task-started 即成功并结束会话，不发送音频', async () => {
   await withFakeSocket(async (sockets) => {
     let sent = false;

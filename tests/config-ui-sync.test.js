@@ -62,7 +62,7 @@ function makeField(value, extra = {}) {
   return field;
 }
 
-async function makePage() {
+async function makePage(overrides = {}) {
   const els = {
     provider: makeField('qwen'),
     apiKey: makeField('sk-test'),
@@ -106,6 +106,8 @@ async function makePage() {
   const page = {
     // onChanged 同步路径必须走 ConfigStore.load()（解密），不能直接套 storage 密文。
     configStoreLoads: 0,
+    savedConfigs: [],
+    debugEvents: [],
     nextConfigStoreLoad: null,
     nextConfigStoreSave: null,
     // 初始 load 返回与 els 初始值一致的配置，建立"UI=基线快照"的干净起点
@@ -113,6 +115,7 @@ async function makePage() {
     configStoreLoadResult: {
       provider: 'qwen', apiKey: 'sk-test', region: 'cn-beijing', endpoint: '',
       model: 'qwen-audio-3.1-asr-flash-streaming', audioType: 'audio/webm',
+      ...overrides.storedConfig,
     },
   };
   const sandbox = {
@@ -155,7 +158,8 @@ async function makePage() {
         }
         return page.configStoreLoadResult;
       },
-      save: async () => {
+      save: async (config) => {
+        page.savedConfigs.push(config);
         if (page.nextConfigStoreSave) {
           const pending = page.nextConfigStoreSave;
           page.nextConfigStoreSave = null;
@@ -170,6 +174,18 @@ async function makePage() {
     PROVIDERS: [{
       id: 'qwen',
       name: 'Qwen (DashScope)',
+      // 与真实 provider 一致的解析规则（BaseProvider.resolveStreamModel）：
+      // 白名单内原样使用，否则落到默认模型。Test Model 与 Live Stream 共用。
+      streamModels: ['qwen-audio-3.1-asr-flash-streaming'],
+      defaultStreamModel: 'qwen-audio-3.1-asr-flash-streaming',
+      isStreamModel(model) {
+        return !!model && this.streamModels.some((m) => model === m || model.startsWith(`${m}-`));
+      },
+      resolveStreamModel(model) {
+        const requested = String(model || '').trim();
+        if (this.isStreamModel(requested)) return { model: requested, requested, fellBack: false };
+        return { model: this.defaultStreamModel, requested, fellBack: !!requested && !!this.defaultStreamModel };
+      },
       // 与真实 provider 一致：把存储模型映射成「预置项 / Custom+手填」，
       // 让初始化路径 applyConfigToUI 建立真实的基线快照。
       modelSelectionFor: (m) => (m === 'qwen-audio-3.1-asr-flash-streaming'
@@ -179,21 +195,12 @@ async function makePage() {
       endpointFor: () => 'wss://example.test/inference',
     }],
     ConfigUI: {
-      validateCustomModel(value) {
-        const model = String(value || '').trim();
-        return /^[A-Za-z0-9._:-]+$/.test(model) && model.length <= 128
-          ? { ok: true, value: model }
-          : { ok: false, value: model, error: 'invalid model' };
-      },
-      resolveRegionSelection: () => ({ value: 'cn-beijing' }),
+      // 决策规则来自真实的 shared/config-ui.js（在 vm 上下文里加载，见下），
+      // 这里只补 DOM 相关的桩，避免规则在测试里被复制后漂移。
       populateRegionOptions() {},
-      // 透传 provider.modelSelectionFor —— 与 shared/config-ui.js 的真实行为一致。
-      resolveModelSelection: (provider, model) => provider?.modelSelectionFor
-        ? provider.modelSelectionFor(model)
-        : { value: '', customText: model || '' },
       populateModelOptions() {},
     },
-    emitDebug() {},
+    emitDebug(entry) { page.debugEvents.push(entry); },
     RecordingStore: { isRef: () => false, read: async () => null, remove: async () => false },
     AudioRecorder: class { attach() {} start() {} stop() { return {}; } release() {} getBlob() { return null; } actualMimeType() { return ''; } static sameMimeType() { return true; } static baseMimeType(x) { return x; } },
     openMicrophone: async () => ({ stream: {} }),
@@ -201,6 +208,11 @@ async function makePage() {
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+
+  // 真实的共享规则覆盖上面的桩里的纯函数部分；DOM 桩保持原样。
+  vm.runInContext(fs.readFileSync(path.join(root, 'shared/config-ui.js'), 'utf8'), sandbox, { filename: 'shared/config-ui.js' });
+  sandbox.ConfigUI.populateRegionOptions = () => {};
+  sandbox.ConfigUI.populateModelOptions = () => {};
 
   loadPopupRuntime(vm, sandbox);
 
@@ -251,6 +263,87 @@ async function makePage() {
       'The console quota list can lag behind the inference gateway. ' +
       'Server: The free quota has been exhausted.',
     );
+  });
+
+  // issue #238: a stored model id that the provider no longer accepts. Built from
+  // char codes so the terminal cannot rewrite the literal.
+  const STALE_MODEL = [
+    'qwen', 'audio', '3.1', 'realtime', 'flash', '2026', '01', '01',
+  ].join('-');
+  const DEFAULT_MODEL = 'qwen-audio-3.1-asr-flash-streaming';
+
+  await t('#238 load: a superseded saved model is announced, and the Custom box keeps the original text', async () => {
+    const { sandbox, els, page } = await makePage({
+      storedConfig: { model: STALE_MODEL },
+    });
+    // The stored value is never rewritten on display (modelSelectionFor contract);
+    // the user is told instead.
+    // The Custom input keeps the stored text: the display never rewrites it.
+    assert.strictEqual(els.modelCustom.value, STALE_MODEL);
+    assert.match(els.statusDiv.textContent, new RegExp(STALE_MODEL));
+    assert.match(els.statusDiv.textContent, /is not available/);
+    assert.match(els.statusDiv.textContent, new RegExp(DEFAULT_MODEL));
+    assert.ok(
+      page.debugEvents.some((e) => e.ev === 'superseded-model'),
+      'superseded-model telemetry must be emitted',
+    );
+  });
+
+  await t('#238 save: the superseded model is replaced by the one Live Stream runs', async () => {
+    const { sandbox, page } = await makePage({
+      storedConfig: { model: STALE_MODEL },
+    });
+    await vm.runInContext('persistConfig()', sandbox);
+    const saved = page.savedConfigs.at(-1);
+    assert.ok(saved, 'config was not saved');
+    assert.strictEqual(saved.model, DEFAULT_MODEL, 'the stale id must not be written back');
+    assert.ok(
+      page.debugEvents.some((e) => e.ev === 'config-model-replaced'),
+      'config-model-replaced telemetry must be emitted',
+    );
+  });
+
+  await t('#238 save: a valid custom model is stored exactly as typed', async () => {
+    const { sandbox, els, page } = await makePage();
+    els.modelInput.value = '';
+    els.modelCustomInput.value = 'fun-asr-realtime';
+    await vm.runInContext('persistConfig()', sandbox);
+    assert.strictEqual(page.savedConfigs.at(-1).model, 'fun-asr-realtime');
+  });
+
+  await t('#238 test model: a superseded saved model reports that Live Stream uses a working model', async () => {
+    const { sandbox, els } = await makePage({
+      storedConfig: { model: STALE_MODEL },
+    });
+    const tested = [];
+    sandbox.PROVIDERS[0].testConnection = async (config) => {
+      tested.push(config.model);
+      // The stale id is rejected by the service; the default works.
+      return config.model === DEFAULT_MODEL
+        ? { ok: true, model: config.model }
+        : { ok: false, error: 'model not found' };
+    };
+    await sandbox.testModel();
+    assert.deepStrictEqual(
+      tested,
+      [STALE_MODEL, DEFAULT_MODEL],
+      'the saved model is tested first, then the model Live Stream will run',
+    );
+    assert.match(els.statusDiv.textContent, new RegExp(STALE_MODEL));
+    assert.match(els.statusDiv.textContent, /is not available/);
+    assert.match(els.statusDiv.textContent, /Live Stream uses/);
+    assert.match(els.statusDiv.textContent, new RegExp(DEFAULT_MODEL));
+    assert.strictEqual(els.testModelBtn.disabled, false);
+  });
+
+  await t('#238 test model: when both models fail, the saved model failure is reported', async () => {
+    const { sandbox, els } = await makePage({
+      storedConfig: { model: STALE_MODEL },
+    });
+    sandbox.PROVIDERS[0].testConnection = async () => ({ ok: false, error: 'model not found' });
+    await sandbox.testModel();
+    assert.doesNotMatch(els.statusDiv.textContent, /Live Stream uses/);
+    assert.match(els.statusDiv.textContent, /Model test failed/);
   });
 
   await t('Subtitles: idle toggle explains that Live Stream is required', async () => {

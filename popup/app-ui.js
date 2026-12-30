@@ -278,11 +278,26 @@ async function testModel() {
   els.testModelBtn.textContent = 'Testing…';
   showStatus('Testing endpoint, API key, and model…', 'info');
   try {
-    const result = await provider.testConnection({
+    // 测用户此刻填的模型（含未保存的 Custom 草稿）；若它正是被取代的旧模型名
+    // 且不可用，再测会话真正会跑的模型 —— 规则在 shared/config-ui.js（issue #238）。
+    const runTest = (model) => provider.testConnection({
       apiKey: els.apiKeyInput.value.trim(),
-      model: resolveModel() || provider.defaultStreamModel,
+      model,
       endpoint: resolveEndpoint(provider),
     });
+    const { requested, superseded } = await globalThis.ConfigUI.testModelWithFallback(
+      provider,
+      resolveModel() || provider.defaultStreamModel,
+      runTest,
+    );
+    if (superseded?.ok) {
+      showStatus(
+        `Saved model "${superseded.requested}" is not available. Live Stream uses ${superseded.model}, which works.`,
+        'error',
+      );
+      return;
+    }
+    const result = requested;
     if (result.ok) {
       showStatus(`Model test passed: ${result.model}.`, 'success');
     } else if (result.code === 'FREE_QUOTA_EXHAUSTED') {
