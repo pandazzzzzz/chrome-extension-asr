@@ -283,6 +283,12 @@ pending.push(test('handshake failure before session.updated rejects ready and re
   assert.deepStrictEqual(ends, ['error']);
 })));
 
+function driveHandshake(socket) {
+  socket.onopen();
+  socket.onmessage({ data: JSON.stringify({ type: 'session.created' }) });
+  socket.onmessage({ data: JSON.stringify({ type: 'session.updated' }) });
+}
+
 pending.push(test('stop(): flushes the tail with silence instead of a commit, then resolves once the session ends', () => run(async (sockets) => {
   const ends = [];
   const session = R.createStreamSession({
@@ -305,18 +311,27 @@ pending.push(test('stop(): flushes the tail with silence instead of a commit, th
     assert.deepStrictEqual([...Buffer.from(frame.audio, 'base64')], new Array(640).fill(0));
   }
   // The tail has to outlast the silence the session asks the service for,
-  // otherwise the last utterance is never committed.
-  assert.ok(tail.length * 320 >= R.silenceTailMs * 16, 'the tail must cover silence_duration_ms');
+  // otherwise the last utterance is never committed. Compare against the
+  // value actually sent in session.update, not against the provider's own
+  // constant, so the check fails when the two drift apart.
+  const sentSilenceMs = parseSent(sockets[0]).find((f) => f.type === 'session.update').session.turn_detection.silence_duration_ms;
+  const tailMs = (tail.length * 640) / 2 / 16;
+  assert.ok(tailMs >= sentSilenceMs, 'the tail must cover silence_duration_ms');
   sockets[0].onclose({ wasClean: true, code: 1000, reason: '' });
   await stopPromise;
   assert.deepStrictEqual(ends, ['closed']);
   session.close();
 })));
 
-function driveHandshake(socket) {
-  socket.onopen();
-  socket.onmessage({ data: JSON.stringify({ type: 'session.created' }) });
-  socket.onmessage({ data: JSON.stringify({ type: 'session.updated' }) });
+// Drives the service's answer on a later macrotask, the way a real socket
+// does. A provider that closes the socket inside stop() must miss it.
+function answerLater(socket, events, delayMs = 20) {
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      for (const event of events) socket.onmessage({ data: JSON.stringify(event) });
+      resolve();
+    }, delayMs);
+  });
 }
 
 pending.push(test('stop(): waits for the transcript of the open utterance before it closes', () => run(async (sockets) => {
@@ -329,18 +344,19 @@ pending.push(test('stop(): waits for the transcript of the open utterance before
   });
   driveHandshake(sockets[0]);
   await session.ready;
-  // The user is still talking: the service has opened an utterance but has not
-  // committed it yet, so its transcript is still to come.
+  // The user is still talking: the service has opened an utterance but has
+  // not committed it yet, so its transcript is still to come.
   sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.speech_started' }) });
   const stopPromise = session.stop();
-  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.committed' }) });
-  sockets[0].onmessage({
-    data: JSON.stringify({
+  assert.ok(!sockets[0].closeCalled, 'stop must not close before the transcript arrives');
+  await answerLater(sockets[0], [
+    { type: 'input_audio_buffer.committed', item_id: 'item_1' },
+    {
       type: 'conversation.item.input_audio_transcription.completed',
       item_id: 'item_1',
       transcript: '今天天气很好。',
-    }),
-  });
+    },
+  ]);
   await stopPromise;
   assert.deepStrictEqual(
     results.at(-1),
@@ -349,6 +365,90 @@ pending.push(test('stop(): waits for the transcript of the open utterance before
   );
   assert.deepStrictEqual(ends, ['closed']);
   assert.strictEqual(sockets[0].closeCalled, true, 'stop must close the socket');
+})));
+
+pending.push(test('stop(): waits for every transcript of a backlog, in whatever order the events arrive', () => run(async (sockets) => {
+  const results = [];
+  const session = R.createStreamSession({
+    apiKey: 'k', model: FLASH,
+    onEnd() {},
+    onResult(result) { results.push(result); },
+  });
+  driveHandshake(sockets[0]);
+  await session.ready;
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.speech_started' }) });
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'item_1' }) });
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'item_2' }) });
+  // A repeated committed, and the answer to item_2 before the answer to
+  // item_1: neither may change what stop() waits for.
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'item_2' }) });
+  const stopPromise = session.stop();
+  await answerLater(sockets[0], [{
+    type: 'conversation.item.input_audio_transcription.completed',
+    item_id: 'item_2',
+    transcript: '第二句。',
+  }]);
+  assert.ok(!sockets[0].closeCalled, 'item_1 is still outstanding');
+  await answerLater(sockets[0], [{
+    type: 'conversation.item.input_audio_transcription.completed',
+    item_id: 'item_1',
+    transcript: '第一句。',
+  }]);
+  await stopPromise;
+  assert.deepStrictEqual(results.map((r) => r.text), ['第二句。', '第一句。']);
+  assert.strictEqual(sockets[0].closeCalled, true);
+})));
+
+pending.push(test('stop(): an empty transcript settles its utterance instead of stalling the stop', () => run(async (sockets) => {
+  const ends = [];
+  const session = R.createStreamSession({
+    apiKey: 'k', model: FLASH,
+    onEnd(reason) { ends.push(reason); },
+    onResult() {},
+  });
+  driveHandshake(sockets[0]);
+  await session.ready;
+  // A noise burst the service commits but recognises as nothing.
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.speech_started' }) });
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'item_1' }) });
+  sockets[0].onmessage({
+    data: JSON.stringify({
+      type: 'conversation.item.input_audio_transcription.completed',
+      item_id: 'item_1',
+      transcript: '',
+    }),
+  });
+  const started = Date.now();
+  await session.stop();
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < R.stopTimeoutMs, 'an answered utterance must not cost the whole stop budget');
+  assert.deepStrictEqual(ends, ['closed']);
+})));
+
+pending.push(test('a failed transcription is reported and does not stall the stop', () => run(async (sockets) => {
+  const errors = [];
+  const session = R.createStreamSession({
+    apiKey: 'k', model: FLASH,
+    onEnd() {},
+    onResult() {},
+    onError(error) { errors.push(error); },
+  });
+  driveHandshake(sockets[0]);
+  await session.ready;
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.speech_started' }) });
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'item_1' }) });
+  sockets[0].onmessage({
+    data: JSON.stringify({
+      type: 'conversation.item.input_audio_transcription.failed',
+      item_id: 'item_1',
+      error: { type: 'transcription_error', code: 'transcription_failed', message: 'audio too long' },
+    }),
+  });
+  assert.strictEqual(errors.length, 1, 'the failure must reach the user');
+  assert.match(errors[0].message, /audio too long/);
+  const started = Date.now();
+  await session.stop();
+  assert.ok(Date.now() - started < R.stopTimeoutMs, 'a failed utterance must not cost the whole stop budget');
 })));
 
 pending.push(test('stop(): returns without waiting when the service has nothing outstanding', () => run(async (sockets) => {
@@ -370,6 +470,98 @@ pending.push(test('stop(): returns without waiting when the service has nothing 
   assert.deepStrictEqual(ends, ['closed']);
 })));
 
+pending.push(test('stop(): does not close while an open utterance has not been committed yet', () => run(async (sockets) => {
+  const results = [];
+  const session = R.createStreamSession({
+    apiKey: 'k', model: FLASH,
+    onEnd() {},
+    onResult(result) { results.push(result); },
+  });
+  driveHandshake(sockets[0]);
+  await session.ready;
+  // The service reported speech, then went quiet for longer than the idle
+  // grace before Stop: the utterance is still open and its commit is still
+  // to come once the silence tail arrives.
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.speech_started' }) });
+  await new Promise((resolve) => setTimeout(resolve, R.stopIdleGraceMs + 300));
+  const stopPromise = session.stop();
+  await new Promise((resolve) => setTimeout(resolve, R.stopIdleGraceMs + 300));
+  assert.ok(!sockets[0].closeCalled, 'an open utterance must hold the stop');
+  await answerLater(sockets[0], [
+    { type: 'input_audio_buffer.committed', item_id: 'item_1' },
+    {
+      type: 'conversation.item.input_audio_transcription.completed',
+      item_id: 'item_1',
+      transcript: '最后一句。',
+    },
+  ]);
+  await stopPromise;
+  assert.deepStrictEqual(results.map((r) => r.text), ['最后一句。']);
+})));
+
+pending.push(test('stop(): the final transcript ends the wait promptly instead of idling out the grace', () => run(async (sockets) => {
+  const session = R.createStreamSession({
+    apiKey: 'k', model: FLASH,
+    onEnd() {},
+    onResult() {},
+  });
+  driveHandshake(sockets[0]);
+  await session.ready;
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'item_1' }) });
+  const stopPromise = session.stop();
+  await answerLater(sockets[0], [{
+    type: 'conversation.item.input_audio_transcription.completed',
+    item_id: 'item_1',
+    transcript: '完成。',
+  }], 20);
+  const started = Date.now();
+  await stopPromise;
+  assert.ok(
+    Date.now() - started < R.stopIdleGraceMs,
+    'the answer itself must end the stop, not the idle grace after it',
+  );
+})));
+
+pending.push(test('stop(): reports a lost last utterance when the silence tail cannot be sent', () => run(async (sockets) => {
+  const errors = [];
+  const session = R.createStreamSession({
+    apiKey: 'k', model: FLASH,
+    onEnd() {},
+    onResult() {},
+    onError(error) { errors.push(error); },
+  });
+  driveHandshake(sockets[0]);
+  await session.ready;
+  // Audio is already queued up to the backpressure cap, so the tail cannot
+  // be sent whole and the service will never commit the open utterance.
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.speech_started' }) });
+  sockets[0].bufferedAmount = R.maxBufferedBytes;
+  const stopPromise = session.stop();
+  const tail = parseSent(sockets[0]).filter((frame) => frame.event_id === 'silence_frame');
+  assert.strictEqual(tail.length, 0, 'a tail too short to work must not be sent at all');
+  assert.strictEqual(errors.length, 1, 'the user must be told the last utterance is lost');
+  assert.match(errors[0].message, /missing/);
+  await stopPromise;
+})));
+
+pending.push(test('stop(): reports a lost last utterance when the service never answers', () => run(async (sockets) => {
+  const errors = [];
+  const session = R.createStreamSession({
+    apiKey: 'k', model: FLASH,
+    onEnd() {},
+    onResult() {},
+    onError(error) { errors.push(error); },
+  });
+  driveHandshake(sockets[0]);
+  await session.ready;
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'item_1' }) });
+  // The suite starts every case at once, so a test must not change the
+  // shared stop budget. Wait out the real one.
+  await session.stop();
+  assert.strictEqual(errors.length, 1, 'a transcript that never arrives must be reported');
+  assert.match(errors[0].message, /missing/);
+})));
+
 pending.push(test('stop(): is idempotent — a second stop does not flush the tail twice', () => run(async (sockets) => {
   const session = R.createStreamSession({ apiKey: 'k', model: FLASH, onResult() {}, onEnd() {} });
   driveHandshake(sockets[0]);
@@ -383,6 +575,7 @@ pending.push(test('stop(): is idempotent — a second stop does not flush the ta
   sockets[0].close();
   await Promise.all([first, second]);
 })));
+
 
 pending.push(test('a session longer than 30 s keeps transcribing: the service, not the client, ends the turn', () => run(async (sockets) => {
   const results = [];

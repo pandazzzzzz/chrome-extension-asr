@@ -69,10 +69,12 @@ class QwenRealtimeProvider extends BaseProvider {
   // Every session-protocol model accepts 16 kHz PCM; no per-model exceptions.
   static sampleRates = {};
 
-  // Stop budget. The microphone is closed before stop() runs, so the client
-  // has to supply the trailing silence the service's VAD needs before it
-  // commits the last utterance.
-  static silenceTailMs = 1200;   // > silence_duration_ms of the session
+  // Stop budget. Audio capture stops before stop() runs, so the client has to
+  // supply the trailing silence the service's VAD needs before it commits the
+  // last utterance. The tail must outlast `silenceDurationMs`, otherwise the
+  // service never commits.
+  static silenceDurationMs = 800;   // silence_duration_ms sent in session.update
+  static silenceTailMs = 1200;
   static stopTimeoutMs = 4000;   // hard budget for the final transcript
   static stopIdleGraceMs = 900;  // quiet time that proves nothing is pending
 
@@ -134,15 +136,18 @@ class QwenRealtimeProvider extends BaseProvider {
     let resolveFinished;
 
     // Stop bookkeeping. The service commits an utterance when its VAD sees
-    // silence, and delivers the transcript a moment later (after it answered
-    // the utterance with a reply of its own). These two counters let stop()
-    // tell "nothing is outstanding" from "the last transcript is still on its
-    // way", so it neither waits 4 s for nothing nor closes before the final
-    // sentence is complete.
-    let pendingFinals = 0;   // committed utterances whose transcript is missing
+    // silence and answers it a moment later with a transcript or a failure.
+    // `outstanding` holds the item_ids the service has committed but not yet
+    // answered, so stop() can tell "nothing is outstanding" from "the last
+    // transcript is still on its way". Keying on item_id makes the set
+    // insensitive to the order of committed / completed and to a repeated
+    // committed, which a plain counter is not.
+    const outstanding = new Set();
     let speechSeen = false;  // the service reported speech for the open episode
     let lastEventAt = Date.now();
     let stopPromise = null;
+    let tailTruncated = false;  // the silence tail could not be sent in full
+    let tailReported = false;   // the user was told the last utterance is lost
 
     const sampleRate = this.sampleRateFor(streamModel) || this.defaultSampleRate;
 
@@ -220,12 +225,11 @@ class QwenRealtimeProvider extends BaseProvider {
               // server_vad: the service detects speech start and end, commits
               // the buffer itself and streams transcription deltas while the
               // user is still talking. The values are the ones the service
-              // documents for this mode; they match the run-task provider,
-              // which relies on the same 800 ms silence to end a sentence.
+              // documents for this mode.
               turn_detection: {
                 type: 'server_vad',
                 threshold: 0.5,
-                silence_duration_ms: 800,
+                silence_duration_ms: QwenRealtimeProvider.silenceDurationMs,
               },
               input_audio_transcription: { model: 'fun-asr' },
             },
@@ -253,24 +257,34 @@ class QwenRealtimeProvider extends BaseProvider {
           speechSeen = true;
           break;
         case 'input_audio_buffer.committed':
-          pendingFinals += 1;
+          if (message?.item_id) outstanding.add(message.item_id);
           speechSeen = false;
           break;
         case 'conversation.item.input_audio_transcription.completed': {
+          // The transcript is the service's answer for this utterance whether
+          // or not it recognised anything, so the item is settled first.
+          outstanding.delete(message?.item_id);
+          if (stopRequested && stopSatisfied()) settleStop();
           const text = (message?.transcript || '').trim();
           if (!text) return;
           track('result', { sentenceEnd: true, len: text.length });
           onResult?.({ text, sentenceEnd: true, sentenceId: message?.item_id || null });
-          if (pendingFinals > 0) pendingFinals -= 1;
-          // A completed event is the final answer of one utterance. Once every
-          // committed utterance has reported back and no episode is open there
-          // is nothing left to say; ending here (instead of waiting for the
-          // socket to close, which the session protocol never does) keeps
-          // stop() from sitting on its timeout.
-          if (stopRequested && stopSatisfied()) {
-            finishRequestedClose();
-            safeClose();
-          }
+          break;
+        }
+        case 'conversation.item.input_audio_transcription.failed': {
+          // A failed transcription is also a final answer for the utterance.
+          // Settle it, or stop() waits out its whole budget for a transcript
+          // that is never coming; and tell the user, since the text is lost.
+          outstanding.delete(message?.item_id);
+          const detail = message?.error || {};
+          const reason = detail.message || detail.code || 'transcription_failed';
+          track('transcription-failed', { item_id: message?.item_id || null, reason });
+          const error = globalThis.createError(
+            globalThis.Errors.API_ERROR,
+            `The service could not transcribe part of the audio (${reason}). That text is not in the result.`,
+          );
+          onError?.(error);
+          if (stopRequested && stopSatisfied()) settleStop();
           break;
         }
         case 'error': {
@@ -337,12 +351,21 @@ class QwenRealtimeProvider extends BaseProvider {
     }
 
     // True when the service has nothing left to deliver: every committed
-    // utterance reported its transcript and no speech episode is open.
+    // utterance has been answered and no speech episode is open.
     function stopSatisfied() {
-      return pendingFinals === 0 && !speechSeen;
+      return outstanding.size === 0 && !speechSeen;
     }
 
-    // The microphone is closed before stop() runs, so the trailing silence the
+    // Ends a session that stop() is waiting on. The session protocol does not
+    // close the socket by itself (unlike run-task's task-finished), so the
+    // final answer of the last utterance is the signal that nothing else will
+    // arrive; closing here is what keeps stop() from sitting on its budget.
+    function settleStop() {
+      finishRequestedClose();
+      safeClose();
+    }
+
+    // Audio capture stops before stop() runs, so the trailing silence the
     // service needs before it commits the last utterance has to come from
     // here. Without it the last words never reach a transcript.
     function appendSilenceTail() {
@@ -352,9 +375,17 @@ class QwenRealtimeProvider extends BaseProvider {
         Math.ceil(((QwenRealtimeProvider.silenceTailMs / 1000) * sampleRate) / frameSamples),
       );
       const silent = new Int16Array(frameSamples);
+      // The tail is only useful if it is long enough to trigger the commit. A
+      // partial tail is worse than none: it costs the wait and still loses the
+      // last utterance. Send it whole or not at all, and say which happened.
+      const buffered = Number(socket.bufferedAmount) || 0;
+      const tailBytes = frames * silent.byteLength;
+      tailTruncated = maxBufferedBytes > 0 && buffered + tailBytes > maxBufferedBytes;
+      if (tailTruncated) {
+        track('silence-tail-skipped', { bufferedBytes: buffered, tailBytes, limit: maxBufferedBytes });
+        return;
+      }
       for (let i = 0; i < frames; i++) {
-        const buffered = Number(socket.bufferedAmount) || 0;
-        if (maxBufferedBytes > 0 && buffered + silent.byteLength > maxBufferedBytes) break;
         socket.send(JSON.stringify({
           event_id: 'silence_frame',
           type: 'input_audio_buffer.append',
@@ -371,10 +402,15 @@ class QwenRealtimeProvider extends BaseProvider {
         // silence is the only way to make the service commit the last
         // utterance and hand back its final transcript.
         appendSilenceTail();
+        if (tailTruncated && speechSeen) {
+          // The service is holding an utterance it will never commit, because
+          // the silence that would end it could not be sent.
+          reportLostTail('audio was still queued when Stop was pressed');
+        }
       } else {
         safeClose();
       }
-      track('stop-sent', { started, socketState: socket.readyState, pendingFinals, speechSeen });
+      track('stop-sent', { started, socketState: socket.readyState, outstanding: outstanding.size, speechSeen, tailTruncated });
       let idleTimer = null;
       let hardTimer = null;
       const winner = await Promise.race([
@@ -399,12 +435,28 @@ class QwenRealtimeProvider extends BaseProvider {
       clearTimeout(idleTimer);
       clearTimeout(hardTimer);
       track('stop-done', { winner });
-      // The session protocol does not close the socket by itself (unlike
-      // run-task's task-finished), so a session that ends without a final
-      // transcript would otherwise leave onEnd unset and the offscreen
-      // teardown waiting forever. Close explicitly: onclose runs
+      if (winner === 'timeout') {
+        // The service never answered everything it committed. Say so, so the
+        // user knows the result may be missing its end.
+        reportLostTail('the service did not return the last transcript in time');
+      }
+      // A session that ends without a final answer leaves onEnd unset and the
+      // offscreen teardown waiting forever. Close explicitly: onclose runs
       // finishRequestedClose() and emits onEnd.
       if (!finishedSettled) safeClose();
+    }
+
+    // The last utterance did not make it into the result. Reported through
+    // onError, the channel the host already shows as a stream error; the
+    // session itself is not failed, because everything before it is valid.
+    function reportLostTail(why) {
+      if (tailReported) return;
+      tailReported = true;
+      track('tail-lost', { why });
+      onError?.(globalThis.createError(
+        globalThis.Errors.API_ERROR,
+        `The last thing you said may be missing: ${why}.`,
+      ));
     }
 
     return {
