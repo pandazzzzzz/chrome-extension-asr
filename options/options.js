@@ -182,7 +182,9 @@ async function testModel() {
     });
     const { requested, superseded } = await globalThis.ConfigUI.testModelWithFallback(
       provider,
-      resolveModel() || provider.defaultStreamModel,
+      // 与 popup 同一条规则：测用户此刻填的名字，兜底由 provider 决定
+      // （issue #238）。
+      resolveModel(),
       runTest,
     );
     if (superseded?.ok) {

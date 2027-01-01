@@ -85,7 +85,13 @@ async function startStreaming() {
       {
         providerId: provider.id,
         apiKey,
-        model: resolveModel() || provider.defaultStreamModel,
+        // 原样送出"用户请求的模型名"：替换只发生在流式宿主的 resolveStreamModel()
+        // 一处，popup 先替用户改写，流式侧就再也看不出保存的模型被换掉了
+        // （issue #238）。
+        // 原样送出"用户请求的模型名"：替换只发生在流式宿主的 resolveStreamModel()
+        // 一处，popup 先替用户改写，流式侧就再也看不出保存的模型被换掉了
+        // （issue #238）。
+        model: resolveModel(),
         endpoint: endpoint || '',
         subtitles: subtitlesEnabled,
         targetTabId,

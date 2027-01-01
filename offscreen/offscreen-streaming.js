@@ -351,7 +351,10 @@
       wsSession: null,
       providerId: provider.id,
       apiKey,
-      model: payload.model || provider.defaultStreamModel || '',
+      // 请求的模型名原样存着，等下面 resolveStreamModel() 判定。这里先替用户
+      // 兜底，回落就不可检测了：用户存的模型被换掉时再也听不到那句提醒
+      // （issue #238）。
+      model: payload.model || '',
       endpoint: payload.endpoint || undefined,
       subtitles: !!payload.subtitles,
       targetTabId: payload.targetTabId ?? null,

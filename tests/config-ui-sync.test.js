@@ -174,6 +174,7 @@ async function makePage(overrides = {}) {
     PROVIDERS: [{
       id: 'qwen',
       name: 'Qwen (DashScope)',
+      supportsStreaming: true,
       // 与真实 provider 一致的解析规则（BaseProvider.resolveStreamModel）：
       // 白名单内原样使用，否则落到默认模型。Test Model 与 Live Stream 共用。
       streamModels: ['qwen-audio-3.1-asr-flash-streaming'],
@@ -344,6 +345,53 @@ async function makePage(overrides = {}) {
     await sandbox.testModel();
     assert.doesNotMatch(els.statusDiv.textContent, /Live Stream uses/);
     assert.match(els.statusDiv.textContent, /Model test failed/);
+  });
+
+  await t('#238 live stream: the popup sends the requested model name unchanged', async () => {
+    const { sandbox, els, page } = await makePage({
+      storedConfig: { model: STALE_MODEL },
+    });
+    els.regionSelect.value = 'cn-beijing';
+    sandbox.MESSAGES.STREAM_START = 'asr:stream-start';
+    const sent = [];
+    sandbox.MessageClient.send = async (type, payload) => {
+      sent.push({ type, payload });
+      return { ok: true, data: {} };
+    };
+    await sandbox.startStreaming();
+    const start = sent.find((message) => message.type === 'asr:stream-start');
+    assert.ok(start, `the popup never asked the background to start a stream: ${JSON.stringify(page.debugEvents)}`);
+    // 替换只发生在流式宿主的 resolveStreamModel() 一处：popup 先改写，
+    // 流式侧就再也判不出"保存的模型被换掉了"，那句提醒也就没了。
+    assert.strictEqual(
+      start.payload.model,
+      STALE_MODEL,
+      'the popup must send the requested model name, not the model that will run',
+    );
+  });
+
+  await t('#238 live stream: the popup does not pick the model when the user picked none', async () => {
+    const { sandbox, els } = await makePage();
+    els.regionSelect.value = 'cn-beijing';
+    // 用户什么都没选：下拉停在 Custom 哨兵，手填框也空着。
+    els.modelInput.value = '';
+    els.modelCustomInput.value = '';
+    sandbox.MESSAGES.STREAM_START = 'asr:stream-start';
+    const sent = [];
+    sandbox.MessageClient.send = async (type, payload) => {
+      sent.push({ type, payload });
+      return { ok: true, data: {} };
+    };
+    await sandbox.startStreaming();
+    const start = sent.find((message) => message.type === 'asr:stream-start');
+    assert.ok(start, 'the popup never asked the background to start a stream');
+    // 跑哪个模型是流式宿主 resolveStreamModel() 的事：popup 只转达用户填的
+    // 名字，自己再兜一层默认，就等于多了一份规则（issue #252）。
+    assert.strictEqual(
+      start.payload.model,
+      '',
+      'the popup must not substitute a model of its own',
+    );
   });
 
   await t('Subtitles: idle toggle explains that Live Stream is required', async () => {
