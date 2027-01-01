@@ -18,6 +18,10 @@ function getDefaultConfig() {
   };
 }
 
+// 加载时发现的、已被取代的旧模型名（issue #238）。保存时只替换这个值，
+// 用户之后手填的 Custom 模型不受影响。'' 表示当前没有被取代的值。
+let supersededSavedModel = '';
+
 async function loadConfig() {
   const base = getDefaultConfig();
   const stored = await globalThis.ConfigStore.load();
@@ -55,6 +59,17 @@ function applyConfigToUI(config) {
   const curProvider = getCurrentProvider();
   const sel = globalThis.ConfigUI.resolveModelSelection(curProvider, config.model);
   populateModelOptions(curProvider, sel);
+  // 存了被取代的旧模型名：会话实际跑默认模型，必须告诉用户，否则界面与
+  // 实际运行的模型对不上（issue #238）。
+  const supersededNotice = globalThis.ConfigUI.supersededModelNotice(curProvider, config.model);
+  if (supersededNotice) {
+    // 记住这个被取代的旧值：保存时只替换它，用户之后手填的 Custom 模型不动。
+    supersededSavedModel = config.model;
+    debugEvt('superseded-model', { saved: config.model, using: curProvider.resolveStreamModel(config.model).model });
+    showStatus(supersededNotice, 'error', { sticky: true });
+  } else {
+    supersededSavedModel = '';
+  }
 
   // 字幕开关：恢复上次选择并同步按钮文案/状态（无 #subtitleBtn 的入口页跳过）
   subtitlesEnabled = !!config.subtitles;
@@ -81,12 +96,23 @@ async function persistConfig() {
     showStatus(modelValidation.error, 'error');
     return false;
   }
+  // 存的是被取代的旧模型名时，写入会话真正会跑的模型：否则每次保存都把旧值
+  // 原样写回，用户永远停在过期配置上（issue #238）。只替换加载时那个被取代的
+  // 值；用户之后手填的 Custom 模型是有效输入，原样保存。
+  const curProvider = getCurrentProvider();
+  const isSupersededSaved = !!supersededSavedModel && modelValidation.value === supersededSavedModel;
+  const resolvedModel = isSupersededSaved
+    ? globalThis.ConfigUI.resolveModelForSave(curProvider, modelValidation.value)
+    : modelValidation.value;
+  if (resolvedModel !== modelValidation.value) {
+    debugEvt('config-model-replaced', { from: modelValidation.value, to: resolvedModel });
+  }
   const config = {
     provider: els.providerSelect.value,
     apiKey: els.apiKeyInput.value.trim(),
     region: els.regionSelect ? els.regionSelect.value : '',
     endpoint: els.endpointInput.value.trim(),
-    model: modelValidation.value, // 下拉选中 Custom 时取手填框的值，不能读下拉本身（那是空哨兵）
+    model: resolvedModel, // 下拉选中 Custom 时取手填框的值，不能读下拉本身（那是空哨兵）
     audioType: els.audioTypeSelect.value,
     subtitles: subtitlesEnabled,
     audioInput: selectedAudioInput,

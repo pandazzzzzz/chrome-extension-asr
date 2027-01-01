@@ -135,6 +135,30 @@ class BaseProvider {
   }
 
   /**
+   * 把「请求的模型」解析成「本次真正要跑的模型」。
+   *
+   * 白名单内的模型原样使用；否则落到 `defaultStreamModel`。Live Stream、
+   * Test Model 与 UI 提示都必须走这里：三处各算各的，就会出现
+   * 「界面显示 Custom 里的旧模型、会话实际跑默认模型、Test Model 却报错」
+   * 这种互相矛盾的状态（issue #238）。
+   *
+   * 与 `modelSelectionFor` 的分工：那边只负责**怎么显示**用户存的东西，
+   * 刻意不改写；真正决定跑哪个模型的是这里。
+   *
+   * @param {string} model 请求的模型名（可为空）
+   * @returns {{model: string, requested: string, fellBack: boolean}}
+   *   `model` 是本次要跑的模型；`fellBack` 表示请求值不可用、已替换。
+   */
+  static resolveStreamModel(model) {
+    const requested = String(model || '').trim();
+    const fallback = String(this.defaultStreamModel || '').trim();
+    if (this.isStreamModel(requested)) {
+      return { model: requested, requested, fellBack: false };
+    }
+    return { model: fallback, requested, fellBack: !!requested && !!fallback };
+  }
+
+  /**
    * 把「已保存的模型串」映射成模型下拉的选中项 —— popup/sidepanel 与 options 共用，
    * 保证两个页面对同一个配置渲染出一致的下拉状态（否则会出现「popup 显示预置项、
    * options 显示 Custom」这种对不上的情况）。

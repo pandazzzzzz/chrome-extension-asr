@@ -103,6 +103,17 @@ function makeSandbox() {
     id: 'qwen',
     name: 'Qwen (DashScope)',
     modelOptions: [{ model: 'qwen-audio-3.1-asr-flash-streaming' }],
+    // 与 BaseProvider.resolveStreamModel 一致的规则（issue #238）。
+    streamModels: ['qwen-audio-3.1-asr-flash-streaming'],
+    defaultStreamModel: 'qwen-audio-3.1-asr-flash-streaming',
+    isStreamModel(model) {
+      return !!model && this.streamModels.some((m) => model === m || model.startsWith(`${m}-`));
+    },
+    resolveStreamModel(model) {
+      const requested = String(model || '').trim();
+      if (this.isStreamModel(requested)) return { model: requested, requested, fellBack: false };
+      return { model: this.defaultStreamModel, requested, fellBack: !!requested && !!this.defaultStreamModel };
+    },
     regions: [{ value: 'cn-beijing' }, { value: 'custom' }],
     modelSelectionFor(model) {
       return model === 'qwen-audio-3.1-asr-flash-streaming'
@@ -155,6 +166,23 @@ function makeSandbox() {
         return p?.modelSelectionFor
           ? p.modelSelectionFor(model)
           : { value: '', customText: model || '' };
+      },
+      supersededModelNotice(p, model) {
+        const resolved = p?.resolveStreamModel?.(model);
+        return resolved?.fellBack
+          ? `Saved model "${resolved.requested}" is not available — using ${resolved.model}.`
+          : '';
+      },
+      resolveModelForSave(p, model) {
+        return p?.resolveStreamModel ? (p.resolveStreamModel(model).model || model) : model;
+      },
+      async testModelWithFallback(p, requestedModel, test) {
+        const requested = await test(requestedModel);
+        if (requested.ok || !p?.resolveStreamModel) return { requested, superseded: null };
+        const resolved = p.resolveStreamModel(requestedModel);
+        if (!resolved.fellBack) return { requested, superseded: null };
+        const fallback = await test(resolved.model);
+        return { requested, superseded: { requested: resolved.requested, model: resolved.model, ok: fallback.ok } };
       },
     },
     ConfigStore: {

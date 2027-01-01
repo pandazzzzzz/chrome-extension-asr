@@ -116,6 +116,65 @@ globalThis.ConfigUI = (() => {
   }
 
   /**
+   * 已保存的模型是否已被取代（存了旧模型名，会话实际会跑默认模型）。
+   * 供 popup / options 在加载配置后提示用户：没有提示，界面会一直停在
+   * Custom 里的旧模型名，而实际跑的是另一个模型（issue #238）。
+   *
+   * 判定委托给 provider.resolveStreamModel —— 与 Live Stream、Test Model
+   * 用同一条规则，三处不会各说各话。
+   *
+   * @param {object|null} provider
+   * @param {string} savedModel
+   * @returns {string} 提示文案；模型可用（或没有可回落的默认值）时返回 ''
+   */
+  function supersededModelNotice(provider, savedModel) {
+    if (!provider?.resolveStreamModel) return '';
+    const resolved = provider.resolveStreamModel(savedModel);
+    if (!resolved.fellBack) return '';
+    return `Saved model "${resolved.requested}" is not available — using ${resolved.model}.`;
+  }
+
+  /**
+   * 保存配置时应落盘的模型名：被取代的旧模型名换成会话真正会跑的模型，
+   * 其余原样保留（有效的自定义模型、预置项都不动）。
+   * 不做这一步，每次保存都会把过期值原样写回（issue #238）。
+   *
+   * @param {object|null} provider
+   * @param {string} model 用户当前选中的模型名
+   * @returns {string}
+   */
+  function resolveModelForSave(provider, model) {
+    if (!provider?.resolveStreamModel) return model;
+    return provider.resolveStreamModel(model).model || model;
+  }
+
+  /**
+   * Test Model 的统一流程（popup 与 options 共用，issue #238）。
+   *
+   * 先测用户此刻填的模型（含未保存的 Custom 草稿）。若它不可用，且它正是被取代
+   * 的旧模型名，再测一次会话真正会跑的模型：Live Stream 实际跑的是后者，
+   * 只报前者的失败就会与 Live Stream 的结果矛盾。
+   *
+   * @param {object} provider
+   * @param {string} requestedModel 用户填的模型
+   * @param {(model: string) => Promise<{ok: boolean, model?: string}>} test
+   * @returns {Promise<{requested: {ok: boolean}, superseded: {requested: string, model: string, ok: boolean} | null}>}
+   */
+  async function testModelWithFallback(provider, requestedModel, test) {
+    const requested = await test(requestedModel);
+    if (requested.ok || !provider?.resolveStreamModel) {
+      return { requested, superseded: null };
+    }
+    const resolved = provider.resolveStreamModel(requestedModel);
+    if (!resolved.fellBack) return { requested, superseded: null };
+    const fallback = await test(resolved.model);
+    return {
+      requested,
+      superseded: { requested: resolved.requested, model: resolved.model, ok: fallback.ok },
+    };
+  }
+
+  /**
    * 重建模型 <select> 的 <option> 列表。选项来自 provider.modelOptions；
    * 无预置选项时保留一个 Custom 项（值走手填文本框），下拉不至于空白。
    * 仅操作 DOM，选中态由调用方按 resolveModelSelection 的结果设置。
@@ -142,5 +201,8 @@ globalThis.ConfigUI = (() => {
     populateRegionOptions,
     resolveModelSelection,
     populateModelOptions,
+    supersededModelNotice,
+    resolveModelForSave,
+    testModelWithFallback,
   };
 })();

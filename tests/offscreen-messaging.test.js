@@ -23,6 +23,25 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const assert = require('node:assert');
 
+// 与 BaseProvider.resolveStreamModel 同一条规则（issue #238）：offscreen 用它决定
+// 会话真正跑哪个模型。mock provider 只声明 isStreamModel / defaultStreamModel，
+// 这里按同一规则补上 resolveStreamModel，避免每个用例各写一遍。
+class ProviderList extends Array {
+  push(...providers) {
+    for (const provider of providers) {
+      provider.resolveStreamModel = (model) => {
+        const requested = String(model || '').trim();
+        if (provider.isStreamModel(requested)) {
+          return { model: requested, requested, fellBack: false };
+        }
+        const fallback = String(provider.defaultStreamModel || '').trim();
+        return { model: fallback, requested, fellBack: !!requested && !!fallback };
+      };
+    }
+    return super.push(...providers);
+  }
+}
+
 const root = path.resolve(__dirname, '..');
 
 let pass = 0, fail = 0;
@@ -58,7 +77,7 @@ function makeSandbox() {
     Errors: { ALREADY_RECORDING: { code: 'ALREADY_RECORDING' }, API_ERROR: { code: 'API_ERROR' }, RECORD_ERROR: { code: 'RECORD_ERROR' }, OFFSCREEN_ERROR: { code: 'OFFSCREEN_ERROR' }, NOT_RECORDING: { code: 'NOT_RECORDING' }, STREAM_CANCELLED: { code: 'STREAM_CANCELLED' }, UNKNOWN_ACTION: { code: 'UNKNOWN_ACTION' } },
     createError: (e, message) => ({ ...e, message: message || e.message }),
     withTimeout: (promise) => Promise.resolve(promise),
-    PROVIDERS: [],
+    PROVIDERS: new ProviderList(),
     openMicrophone: async () => ({ stream: { getTracks: () => [{ readyState: "live", addEventListener() {}, removeEventListener() {}, stop() {} }] }, fellBack: false }),
   };
   class FakeAudioContext {

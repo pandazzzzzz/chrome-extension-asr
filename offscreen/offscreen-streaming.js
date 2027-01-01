@@ -369,9 +369,18 @@
     try {
       // 模型回落必须发生在采样率取值之前：AudioContext 建在最终模型的采样率上，
       // 否则会平白多一层重采样（并叠加 convert.js 的逐帧取整漂移）。
-      if (!provider.isStreamModel(s.model) && provider.defaultStreamModel) {
-        debugEvt('model-fallback', { requested: s.model, using: provider.defaultStreamModel });
-        s.model = provider.defaultStreamModel;
+      // 解析规则与 Test Model / UI 共用（resolveStreamModel），三处不会各说各话。
+      const resolvedModel = provider.resolveStreamModel(s.model);
+      s.model = resolvedModel.model;
+      if (resolvedModel.fellBack) {
+        debugEvt('model-fallback', { requested: resolvedModel.requested, using: resolvedModel.model });
+        // 模型回落要告诉用户：否则界面停在 Custom 里的旧模型名，实际跑的却是
+        // 默认模型，用户无从得知（issue #238）。
+        broadcastUpdate('status', {
+          text: `Saved model "${resolvedModel.requested}" is not available — using ${resolvedModel.model}.`,
+          type: 'error',
+          sticky: true,
+        });
       }
       const targetSampleRate = provider.sampleRateFor(s.model);
       s.targetSampleRate = targetSampleRate;
