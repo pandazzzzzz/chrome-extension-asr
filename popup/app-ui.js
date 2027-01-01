@@ -287,7 +287,9 @@ async function testModel() {
     });
     const { requested, superseded } = await globalThis.ConfigUI.testModelWithFallback(
       provider,
-      resolveModel() || provider.defaultStreamModel,
+      // 测的就是用户此刻填的那个名字；空值由 provider 自己兜底，规则在
+      // shared/config-ui.js → provider.resolveStreamModel()（issue #238）。
+      resolveModel(),
       runTest,
     );
     if (superseded?.ok) {
