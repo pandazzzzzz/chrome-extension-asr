@@ -190,9 +190,12 @@ async function removeTempDir(dir, { attempts = 6, delay = 400 } = {}) {
   return false;
 }
 
-async function launchExtension(executablePath, { fakeMedia = true, extraArgs = [] } = {}) {
+async function launchExtension(executablePath, { fakeMedia = true, extraArgs = [], speechFile = null } = {}) {
   const userDataDir = tempDir('chrome-asr-e2e-profile-');
-  const speech = process.env.ASR_TEST_SPEECH;
+  // An explicit speechFile wins over the environment: a suite that needs a
+  // specific signal (pauses for server_vad) must not depend on the real-network
+  // suite's local file.
+  const speech = speechFile || process.env.ASR_TEST_SPEECH;
   const args = [
     `--disable-extensions-except=${ROOT}`,
     `--load-extension=${ROOT}`,

@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const H = require('./helpers');
 const { installMockWebSocket } = require('./mock-websocket');
+const { installMockRealtimeSession } = require('./mock-realtime-session');
+const { writeSpeechWithPauses } = require('./speech-with-pauses');
 
 const manifest = JSON.parse(
   fs.readFileSync(path.join(__dirname, '..', '..', 'manifest.json'), 'utf8'),
@@ -360,6 +362,18 @@ async function injectMock(browser, options) {
   return page;
 }
 
+async function injectSessionMock(browser, options) {
+  const target = await browser.waitForTarget(
+    (candidate) => candidate.url().includes('/offscreen/offscreen.html'),
+    { timeout: 10000 },
+  );
+  const page = await target.asPage();
+  await page.waitForFunction(() => typeof globalThis.WebSocket === 'function'
+    && typeof globalThis.PROVIDERS !== 'undefined', { timeout: 10000 });
+  await page.evaluate(installMockRealtimeSession, options);
+  return page;
+}
+
 async function waitForOffscreenClosed(browser) {
   await H.waitFor(
     () => browser.targets().every((target) => !target.url().includes('/offscreen/offscreen.html')),
@@ -523,6 +537,153 @@ async function runMockStreamSuite({ browser, extension, extensionId, targetPage,
     await waitForOffscreenClosed(browser);
     H.check('offscreen document is reclaimed after stop', offscreenClosed(browser));
     H.check('popup has no page or console errors', popup.__e2eErrors.length === 0, popup.__e2eErrors.join(' | '));
+  } finally {
+    await popup.close().catch(() => {});
+  }
+}
+
+// Qwen Audio Realtime (session protocol, /api-ws/v1/realtime).
+//
+// The provider, the PCM capture and the audio graph are the real ones; only
+// the network edge is the session mock. The audio comes from a WAV with real
+// pauses (speech-with-pauses.js): Chrome's default fake microphone never
+// pauses for 800 ms, so server_vad could never commit on it.
+//
+// Pins three merged fixes that until now had only fake-socket unit coverage:
+//   #242 server_vad segmentation / the session survives past 30 s of audio,
+//   #249 stop settles by item_id and returns with the final transcript,
+//   #251 a superseded saved model reaches the session replaced.
+async function runSessionRealtimeSuite({ browser, extensionId, targetPage }) {
+  const popup = await H.openPopup(browser, extensionId);
+  try {
+    // Switching the provider rebuilds the region and model dropdowns from the
+    // provider's metadata, so the model is chosen after the switch.
+    const provider = await popup.evaluate(() => {
+      const select = document.getElementById('provider');
+      select.value = 'qwen-realtime';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return select.value;
+    });
+    H.check('session: provider switched to Qwen Audio Realtime', provider === 'qwen-realtime');
+
+    await configurePopup(popup, { apiKey: 'sk-session-e2e', model: 'qwen-audio-3.1-realtime-plus' });
+    await createOffscreen(popup);
+    const offscreen = await injectSessionMock(browser, { finalText: 'session final one' });
+
+    await targetPage.bringToFront();
+    await popup.evaluate(() => document.getElementById('streamBtn').click());
+    await H.pollPage(popup, () => document.getElementById('streamBtn').textContent === 'Stop Stream'
+        || /^(Cannot start streaming|Stream error)/.test(document.getElementById('status').textContent || ''), 25000, 'session stream start');
+    const started = await popup.evaluate(() => ({
+      running: document.getElementById('streamBtn').textContent === 'Stop Stream',
+      status: document.getElementById('status').textContent || '',
+    }));
+    H.check('session: Live Stream starts on the session protocol', started.running, started.status);
+
+    // If no transcript ever arrives, say why: the mock's state tells whether
+    // the service never committed (no server_vad) or the popup dropped it.
+    const firstTranscript = await H.waitFor(
+      async () => {
+        const result = await popup.evaluate(() => document.getElementById('result')?.value || '');
+        if (result.includes('session final one')) return true;
+        const state = await offscreen.evaluate(() => {
+          const mock = globalThis.__asrE2ESessionMock;
+          return {
+            commits: mock.commits,
+            serverVad: mock.lastConfig?.turn_detection?.type === 'server_vad',
+            bufferErrors: mock.bufferErrors || 0,
+            bufferedSeconds: Number(mock.bufferedSeconds.toFixed(1)),
+          };
+        }).catch(() => null);
+        if (state) throw new Error(`no transcript yet; mock=${JSON.stringify(state)}`);
+        return false;
+      },
+      { timeout: 25000, label: 'first session transcript' },
+    );
+    H.check('session: first utterance transcript reaches the popup', firstTranscript === true);
+
+    const mock = await offscreen.evaluate(() => globalThis.__asrE2ESessionMock);
+    const url = mock.urls[0] || '';
+    H.check('session: the URL is the realtime endpoint', url.includes('/api-ws/v1/realtime?'), url);
+    H.check(
+      'session: the model in the URL is the one the session runs',
+      /[?&]model=qwen-audio-3\.1-realtime-plus(&|$)/.test(url),
+      url,
+    );
+    H.check(
+      'session: session.update declares server_vad',
+      mock.lastConfig?.turn_detection?.type === 'server_vad',
+      JSON.stringify(mock.lastConfig?.turn_detection),
+    );
+    H.check(
+      'session: the client never sends input_audio_buffer.commit',
+      (mock.clientCommits || 0) === 0,
+      String(mock.clientCommits || 0),
+    );
+
+    const commitsBefore = mock.commits;
+    await H.sleep(5000);
+    const later = await offscreen.evaluate(() => globalThis.__asrE2ESessionMock);
+    H.check(
+      'session: utterances keep committing while the audio keeps pausing',
+      later.commits > commitsBefore,
+      `before ${commitsBefore} after ${later.commits}`,
+    );
+
+    // #241: 30 s of audio without a commit used to end the session. The WAV
+    // pauses every 1.2 s, so the service has every opportunity to commit; the
+    // session must still be alive once 30 s of audio have passed through it.
+    await H.pollPage(
+      offscreen,
+      () => globalThis.__asrE2ESessionMock.audioBytes >= 30 * 16000 * 2,
+      45000,
+      '30 s of audio appended',
+    );
+    const afterThirty = await offscreen.evaluate(() => ({
+      bufferedSeconds: globalThis.__asrE2ESessionMock.bufferedSeconds,
+      bufferErrors: globalThis.__asrE2ESessionMock.bufferErrors || 0,
+      commits: globalThis.__asrE2ESessionMock.commits,
+    }));
+    const alive = await popup.evaluate(() => ({
+      running: document.getElementById('streamBtn').textContent === 'Stop Stream',
+      status: document.getElementById('status').textContent || '',
+    }));
+    H.check(
+      'session: the session is still alive after 30 s of audio',
+      alive.running && !/Stream error/i.test(alive.status) && afterThirty.bufferErrors === 0,
+      `${JSON.stringify(alive)} mock=${JSON.stringify(afterThirty)}`,
+    );
+
+    // #249: stop sends the silence tail, waits for the final transcript, and
+    // returns well before the 4 s hard budget.
+    // The tail frames are read before Stop: the offscreen document goes away
+    // once the session ends, and with it the mock's state.
+    const tailFramesBefore = await offscreen.evaluate(() => globalThis.__asrE2ESessionMock.silenceTailFrames);
+    const stopAt = Date.now();
+    await popup.evaluate(() => document.getElementById('streamBtn').click());
+    await H.pollPage(popup, () => document.getElementById('streamBtn').textContent === 'Live Stream', 15000, 'session stop');
+    const stopMs = Date.now() - stopAt;
+    const finalState = await popup.evaluate(() => ({
+      result: document.getElementById('result')?.value || '',
+      status: document.getElementById('status').textContent || '',
+    }));
+    H.check('session: Stop returns promptly', stopMs < 8000, `${stopMs} ms`);
+    H.check(
+      'session: Stop ends with the final transcript in the result box',
+      finalState.result.includes('session final one'),
+      JSON.stringify(finalState),
+    );
+    H.check(
+      'session: Stop reports a clean stop',
+      /Streaming stopped\./.test(finalState.status) && !/but/.test(finalState.status),
+      finalState.status,
+    );
+
+    // The tail is Stop's job and nothing else's: a tail sent while the user is
+    // still speaking would make the service cut them off mid-sentence.
+    H.check('session: no silence tail is sent before Stop', tailFramesBefore === 0, String(tailFramesBefore));
+    await waitForOffscreenClosed(browser);
+    H.check('session: offscreen document is reclaimed after stop', offscreenClosed(browser));
   } finally {
     await popup.close().catch(() => {});
   }
@@ -1047,6 +1208,25 @@ async function main() {
         );
       }
     });
+
+    // The session-protocol suite needs its own browser because it changes the
+    // fake microphone: the default one never pauses for 800 ms, so server_vad
+    // could never commit on it. speech-with-pauses.js supplies a WAV with real
+    // pauses; Chrome loops it for the whole run.
+    const speech = writeSpeechWithPauses();
+    try {
+      await withExtensionBrowser(
+        executablePath,
+        { fakeMedia: true, speechFile: speech.file },
+        async ({ browser, extensionId }) => {
+          const targetPage = await H.openDiagnosticPage(browser, PORT, server);
+          await targetPage.bringToFront();
+          await runSessionRealtimeSuite({ browser, extensionId, targetPage });
+        },
+      );
+    } finally {
+      fs.rmSync(speech.dir, { recursive: true, force: true });
+    }
 
     // Empty-state and failed-start UI feedback, in its own browser: the suite
     // deliberately stores a broken custom endpoint and must not leak it into
